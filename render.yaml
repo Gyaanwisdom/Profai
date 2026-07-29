@@ -1,0 +1,27 @@
+services:
+  - type: web_service
+    name: bmoni-backend
+    env: node
+    plan: starter
+    region: oregon
+    repo: https://github.com/<your-org>/<your-repo>
+    branch: main
+    rootDirectory: backend
+    buildCommand: npm install
+    startCommand: npm run start
+    envVars:
+      - key: BMONI_BASE_URL
+        value: https://embedded-dev.bmoni.com
+        type: secret
+      - key: BMONI_API_KEY
+        value: <your_sandbox_api_key>
+        type: secret
+      - key: BMONI_CLIENT_ID
+        value: <your_client_id>
+        type: secret
+      - key: BMONI_CLIENT_SECRET
+        value: <your_client_secret>
+        type: secret
+      - key: BMONI_WEBHOOK_SECRET
+        value: <your_webhook_secret>
+        type: secret

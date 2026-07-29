@@ -1,0 +1,23 @@
+{
+  "name": "bmoni-backend",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx --enable-source-maps src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.2.0",
+    "express": "^4.19.1"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.19",
+    "@types/node": "^22.18.13",
+    "@types/cors": "^2.8.19",
+    "tsx": "^4.23.1",
+    "typescript": "^5.6.0"
+  }
+}
