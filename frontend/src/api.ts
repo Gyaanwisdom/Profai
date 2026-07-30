@@ -192,6 +192,42 @@ export const addEntry = (input: {
 export const deleteEntry = (id: string): LedgerEntry[] =>
   saveLedger(loadLedger().filter((entry) => entry.id !== id));
 
+export const clearLedger = (): LedgerEntry[] => saveLedger([]);
+
+// A realistic week for a small trader, sized against the ₦10,000 sandbox wallet.
+// Without this the app is unusable until someone hand-types ten records, which
+// is a poor first impression and a slow demo. Deliberately ends on a transport
+// spike so the anomaly detector has something true to find.
+const SAMPLE_WEEK: Array<[string, number, 'in' | 'out', number]> = [
+  ['POS sales', 1400, 'in', 6],
+  ['Supplier restock', 900, 'out', 6],
+  ['POS sales', 1250, 'in', 5],
+  ['Transport to market', 220, 'out', 5],
+  ['POS sales', 1100, 'in', 4],
+  ['Shop rent', 500, 'out', 4],
+  ['Supplier restock', 1050, 'out', 3],
+  ['POS sales', 870, 'in', 2],
+  ['Personal withdrawal', 600, 'out', 2],
+  ['POS sales', 640, 'in', 1],
+  ['Transport to market', 780, 'out', 1]
+];
+
+export const seedSampleWeek = (): LedgerEntry[] => {
+  const now = Date.now();
+
+  return saveLedger(
+    SAMPLE_WEEK.map(([description, amount, direction, daysAgo]) => ({
+      id: crypto.randomUUID(),
+      date: new Date(now - daysAgo * 86_400_000).toISOString(),
+      description,
+      amount,
+      direction,
+      category: 'other' as Category,
+      origin: 'manual' as const
+    }))
+  );
+};
+
 export const getBanks = () => request<Bank[]>('/api/banks');
 
 export const verifyAccount = (payload: { accountNumber: string; bankCode: string }) =>

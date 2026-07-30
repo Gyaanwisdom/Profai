@@ -32,6 +32,7 @@ function App() {
   const [entryAmount, setEntryAmount] = useState('');
   const [entryDirection, setEntryDirection] = useState<'in' | 'out'>('in');
   const [entrySaving, setEntrySaving] = useState(false);
+  const [seeding, setSeeding] = useState(false);
 
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState<Loadable<string>>(idle());
@@ -108,6 +109,22 @@ function App() {
   const removeEntry = async (id: string) => {
     const next = api.deleteEntry(id);
     setManual(next);
+    await load(next);
+  };
+
+  const loadSample = async () => {
+    setSeeding(true);
+    const next = api.seedSampleWeek();
+    setManual(next);
+    await load(next);
+    setSeeding(false);
+  };
+
+  const clearAll = async () => {
+    const next = api.clearLedger();
+    setManual(next);
+    setBrief(idle());
+    setAnswer(idle());
     await load(next);
   };
 
@@ -215,6 +232,32 @@ function App() {
       </header>
 
       <main>
+        {/* ---------------- First run ---------------- */}
+        {/* Everything downstream needs records to exist. Rather than silently
+            disabling half the UI, say so and offer a one-click way through. */}
+        {!hasHistory && !forecast.loading && (
+          <section className="onboard">
+            <p className="label">Get started</p>
+            <h1>PilotAI needs a few days of records</h1>
+            <p className="onboard-copy">
+              Your wallet balance comes from BMONI, but a cash-flow forecast needs history — sales and
+              expenses, including the cash ones your wallet never sees. Add your own below, or start from a
+              sample week.
+            </p>
+            <div className="onboard-actions">
+              <button className="primary" onClick={loadSample} disabled={seeding}>
+                {seeding ? 'Loading…' : 'Load a sample week'}
+              </button>
+              <button className="ghost" onClick={() => document.getElementById('ledger')?.scrollIntoView({ behavior: 'smooth' })}>
+                Add my own records
+              </button>
+            </div>
+            <p className="onboard-note">
+              Records stay in this browser. Nothing is shared, and you can clear them at any time.
+            </p>
+          </section>
+        )}
+
         {/* ---------------- Daily brief ---------------- */}
         <section className="brief-panel">
           <div className="section-head">
@@ -222,16 +265,16 @@ function App() {
               <p className="label">AI CFO</p>
               <h1>Today&apos;s brief</h1>
             </div>
-            <button className="primary" onClick={runBrief} disabled={brief.loading || !hasHistory}>
-              {brief.loading ? 'Thinking…' : 'Generate brief'}
-            </button>
+            <div className="head-action">
+              <button className="primary" onClick={runBrief} disabled={brief.loading || !hasHistory}>
+                {brief.loading ? 'Thinking…' : 'Generate brief'}
+              </button>
+              {!hasHistory && <span className="why">add records first</span>}
+            </div>
           </div>
 
-          {!hasHistory && !forecast.loading && (
-            <p className="empty">
-              No transaction history yet. Add today&apos;s sales and expenses below — the forecast and brief
-              run on your records merged with BMONI wallet activity.
-            </p>
+          {!hasHistory && !forecast.loading && !brief.error && (
+            <p className="empty">Your brief appears here once there are records to read.</p>
           )}
 
           {brief.error && <p className="error">{brief.error}</p>}
@@ -333,7 +376,18 @@ function App() {
               <p className="label">Records</p>
               <h2>Sales &amp; expenses</h2>
             </div>
-            <span className="chip">{entries.length} entries</span>
+            <div className="head-action">
+              <span className="chip">{entries.length} entries</span>
+              {manual.length === 0 ? (
+                <button className="link" onClick={loadSample} disabled={seeding}>
+                  load sample week
+                </button>
+              ) : (
+                <button className="link muted" onClick={clearAll}>
+                  clear all
+                </button>
+              )}
+            </div>
           </div>
 
           <form className="entry-form" onSubmit={submitEntry}>
@@ -405,11 +459,26 @@ function App() {
               placeholder="Can I afford to restock today?"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
+              disabled={!hasHistory}
             />
             <button className="primary" type="submit" disabled={answer.loading || !hasHistory}>
               {answer.loading ? 'Thinking…' : 'Ask'}
             </button>
           </form>
+
+          {hasHistory && !answer.data && !answer.loading && (
+            <div className="suggestions">
+              {['Can I afford to restock for ₦1,000 today?', 'Why is my profit dropping?', 'What should I cut back on?'].map(
+                (q) => (
+                  <button key={q} className="suggestion" onClick={() => setQuestion(q)}>
+                    {q}
+                  </button>
+                )
+              )}
+            </div>
+          )}
+
+          {!hasHistory && <p className="empty">Add records first — answers are grounded in your forecast.</p>}
           {answer.error && <p className="error">{answer.error}</p>}
           {answer.data && <p className="answer">{answer.data}</p>}
         </section>
@@ -466,13 +535,26 @@ function App() {
           )}
 
           {!confirming ? (
-            <button
-              className="primary wide"
-              disabled={!verified || !payAmount || payout.loading}
-              onClick={() => setConfirming(true)}
-            >
-              Review payment
-            </button>
+            <>
+              <button
+                className="primary wide"
+                disabled={!verified || !payAmount || payout.loading}
+                onClick={() => setConfirming(true)}
+              >
+                Review payment
+              </button>
+              {(!verified || !payAmount) && (
+                <p className="why-block">
+                  {!bankCode
+                    ? 'Pick a bank to continue.'
+                    : accountNumber.length !== 10
+                      ? 'Enter a 10-digit account number.'
+                      : !verified
+                        ? 'Waiting for account verification…'
+                        : 'Enter an amount.'}
+                </p>
+              )}
+            </>
           ) : (
             <div className="confirm">
               <p>
