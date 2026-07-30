@@ -34,7 +34,7 @@ export const createApp = () => {
   // rawBody is needed to verify the webhook HMAC over the exact bytes received.
   app.use(
     express.json({
-      limit: '1mb',
+      limit: '10mb',
       verify: (req, _res, buf) => {
         (req as unknown as { rawBody?: Buffer }).rawBody = buf;
       }

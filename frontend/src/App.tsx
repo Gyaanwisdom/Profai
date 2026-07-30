@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as api from './api';
 import { ForecastChart } from './ForecastChart';
+import { VoiceRecorder } from './VoiceRecorder';
 import { naira } from './api';
 
 // Nothing in this file invents a number. Every figure is either read from the
@@ -109,6 +110,14 @@ function App() {
     setEntryAmount('');
     await load(next, settings);
     setEntrySaving(false);
+  };
+
+  // Voice goes through the same path as typing — the owner has already seen and
+  // corrected the record by the time this runs.
+  const addFromVoice = async (entry: { description: string; amount: number; direction: 'in' | 'out' }) => {
+    const next = api.addEntry(entry);
+    setManual(next);
+    await load(next, settings);
   };
 
   const removeEntry = async (id: string) => {
@@ -695,6 +704,10 @@ function App() {
               )}
             </div>
           </div>
+
+          <VoiceRecorder onConfirm={addFromVoice} />
+
+          <div className="or-divider"><span>or type it</span></div>
 
           <form className="entry-form" onSubmit={submitEntry}>
             <input

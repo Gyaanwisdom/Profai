@@ -12,6 +12,7 @@ import {
   supplierIntelligence,
   type Policy
 } from './insights.js';
+import { LANGUAGES, processVoiceNote, type SpokenLanguage } from './voice.js';
 import { getSession, requireUserId, requireWalletId, updateSession } from './store.js';
 
 const router = Router();
@@ -227,6 +228,46 @@ router.post(
     const brief = await ai.generateBrief(forecast, entries);
 
     return { brief, forecast, generatedInMs: Date.now() - started };
+  })
+);
+
+/* ---------------------------------------------------------------- */
+/* Voice — accessibility for owners who would never type a ledger    */
+/* ---------------------------------------------------------------- */
+
+router.get('/voice/languages', (_req: Request, res: Response) => {
+  res.json({ languages: LANGUAGES, available: Boolean(process.env.GROQ_API_KEY?.trim()) });
+});
+
+router.post(
+  '/voice',
+  handle(async (req) => {
+    const { audio, mimeType, language } = req.body as {
+      audio?: string;
+      mimeType?: string;
+      language?: string;
+    };
+
+    if (!audio) {
+      throw new BmoniError('audio (base64) is required', 400, '/voice', null);
+    }
+
+    const supported = LANGUAGES.map((l) => l.code);
+    const chosen = (supported as string[]).includes(language ?? '')
+      ? (language as SpokenLanguage)
+      : 'en';
+
+    // Strip a data: URL prefix if the browser sent one.
+    const payload = Buffer.from(audio.replace(/^data:[^;]+;base64,/, ''), 'base64');
+
+    if (payload.length < 1000) {
+      throw new BmoniError('That recording was too short to hear anything.', 400, '/voice', null);
+    }
+
+    const started = Date.now();
+    const result = await processVoiceNote(payload, mimeType || 'audio/webm', chosen);
+
+    return { ...result, tookMs: Date.now() - started };
   })
 );
 

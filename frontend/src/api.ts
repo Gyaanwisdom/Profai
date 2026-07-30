@@ -374,6 +374,35 @@ export const seedSampleWeek = (): LedgerEntry[] => {
   );
 };
 
+/* ---------------------------------------------------------------- */
+/* Voice                                                             */
+/* ---------------------------------------------------------------- */
+
+export type VoiceLanguage = { code: string; label: string; note: string };
+
+export type VoiceResult = {
+  transcript: string;
+  language: string;
+  entry: {
+    description: string;
+    amount: number;
+    direction: 'in' | 'out';
+    confidence: number;
+    needsReview: boolean;
+  } | null;
+  reason?: string;
+  tookMs?: number;
+};
+
+export const getVoiceLanguages = () =>
+  request<{ languages: VoiceLanguage[]; available: boolean }>('/api/voice/languages');
+
+export const sendVoice = (audioBase64: string, mimeType: string, language: string) =>
+  request<VoiceResult>('/api/voice', {
+    method: 'POST',
+    body: JSON.stringify({ audio: audioBase64, mimeType, language })
+  });
+
 export const getBanks = () => request<Bank[]>('/api/banks');
 
 export const verifyAccount = (payload: { accountNumber: string; bankCode: string }) =>

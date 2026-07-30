@@ -1083,3 +1083,139 @@ main {
     display: none;
   }
 }
+
+/* ---------- voice ---------- */
+
+.voice {
+  padding: 1rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  margin-bottom: 1rem;
+}
+
+.lang-row {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.lang {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.3rem 0.8rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.lang.on {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  background: var(--accent);
+  font-weight: 600;
+}
+
+.lang:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.lang-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.mic {
+  width: 100%;
+  margin: 0.8rem 0 0.4rem;
+  padding: 1rem;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-size: 0.95rem;
+  user-select: none;
+  transition: background 0.15s, transform 0.1s;
+}
+
+.mic:active { transform: scale(0.99); }
+
+.mic.rec {
+  background: var(--danger);
+  color: #fff;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.mic:disabled { opacity: 0.6; cursor: progress; }
+
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.45); }
+  50%      { box-shadow: 0 0 0 10px rgba(248, 113, 113, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mic.rec { animation: none; }
+}
+
+.heard {
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+
+.transcript {
+  margin: 0.3rem 0 0.7rem;
+  font-size: 1rem;
+  font-style: italic;
+}
+
+.review-flag {
+  margin: 0 0 0.7rem;
+  padding: 0.55rem 0.8rem;
+  border-radius: 8px;
+  background: rgba(251, 191, 107, 0.12);
+  border-left: 3px solid var(--warn);
+  color: var(--warn);
+  font-size: 0.8rem;
+}
+
+.draft {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 0.5rem;
+}
+
+.draft input {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.55rem 0.7rem;
+  width: 100%;
+}
+
+.draft .toggle { grid-column: 1 / -1; }
+
+.draft-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
+
+.or-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin: 0 0 1rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.or-divider::before,
+.or-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+@media (max-width: 700px) {
+  .draft { grid-template-columns: 1fr; }
+}
