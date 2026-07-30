@@ -67,35 +67,73 @@ const findDuplicates = (entries: LedgerEntry[]): RiskSignal[] => {
   return signals;
 };
 
-// A payment far outside this business's normal size. Catches the fat-finger
-// extra zero as readily as a drained account.
+const median = (values: number[]): number => {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+};
+
+// A payment far outside its own normal size. Catches the fat-finger extra zero
+// as readily as a drained account.
+//
+// Compared against the payee's own history where there is enough of it, not the
+// global median. A trader who pays ₦120 transport daily and ₦900 to a supplier
+// weekly has a global median of ₦120 — which makes every ordinary supplier
+// payment look like an anomaly. A rule that cries wolf on routine spending is
+// worse than no rule, because it trains the owner to ignore the real one.
 const findVelocitySpikes = (entries: LedgerEntry[]): RiskSignal[] => {
   const outgoing = entries.filter((e) => e.direction === 'out');
   if (outgoing.length < 5) return [];
 
-  const amounts = outgoing.map((e) => e.amount).sort((a, b) => a - b);
-  const median = amounts[Math.floor(amounts.length / 2)];
-  if (median <= 0) return [];
+  const globalMedian = median(outgoing.map((e) => e.amount));
+  if (globalMedian <= 0) return [];
 
-  return outgoing
-    .filter((entry) => entry.amount >= median * 5 && entry.amount > 500)
-    .map((entry) => {
-      const multiple = entry.amount / median;
-      return {
-        kind: 'velocity' as const,
-        severity: multiple >= 10 ? ('high' as const) : ('medium' as const),
-        confidence: Number(Math.min(0.95, 0.4 + multiple / 25).toFixed(2)),
-        title: 'Unusually large payment',
-        detail: `₦${entry.amount.toLocaleString()} to "${entry.description}" is ${multiple.toFixed(
-          1
-        )}x your typical payment of ₦${median.toLocaleString()}.`,
-        suggestedAction:
-          multiple >= 10
-            ? 'Confirm the amount before it goes out — an extra zero looks exactly like this.'
-            : 'Worth a second look if this was not planned.',
-        entryIds: [entry.id]
-      };
+  const byPayee = new Map<string, number[]>();
+  for (const entry of outgoing) {
+    const key = norm(entry.description);
+    byPayee.set(key, [...(byPayee.get(key) ?? []), entry.amount]);
+  }
+
+  const signals: RiskSignal[] = [];
+  const flaggedPayees = new Set<string>();
+
+  for (const entry of outgoing) {
+    const key = norm(entry.description);
+    const peers = byPayee.get(key) ?? [];
+
+    // One signal per payee — the same finding repeated is noise, not evidence.
+    if (flaggedPayees.has(key)) continue;
+
+    // Enough history with this payee to know what normal looks like for them.
+    const hasOwnHistory = peers.length >= 3;
+    const baseline = hasOwnHistory ? median(peers) : globalMedian;
+    if (baseline <= 0) continue;
+
+    const multiple = entry.amount / baseline;
+    if (multiple < 5 || entry.amount <= 500) continue;
+
+    flaggedPayees.add(key);
+    signals.push({
+      kind: 'velocity',
+      severity: multiple >= 10 ? 'high' : 'medium',
+      confidence: Number(Math.min(0.95, 0.4 + multiple / 25).toFixed(2)),
+      title: 'Unusually large payment',
+      detail: hasOwnHistory
+        ? `₦${entry.amount.toLocaleString()} to "${entry.description}" is ${multiple.toFixed(
+            1
+          )}x what you normally pay them (₦${baseline.toLocaleString()}).`
+        : `₦${entry.amount.toLocaleString()} to "${entry.description}" is ${multiple.toFixed(
+            1
+          )}x your typical payment of ₦${baseline.toLocaleString()}.`,
+      suggestedAction:
+        multiple >= 10
+          ? 'Confirm the amount before it goes out — an extra zero looks exactly like this.'
+          : 'Worth a second look if this was not planned.',
+      entryIds: [entry.id]
     });
+  }
+
+  return signals;
 };
 
 // Money leaving to somewhere it has never gone before is the single most
@@ -171,6 +209,10 @@ export const supplierIntelligence = (entries: LedgerEntry[], forecast: Forecast)
   const insights: SupplierInsight[] = [];
 
   for (const group of byName.values()) {
+    // A single payment is not a relationship — there is no cadence to learn and
+    // nothing useful to say about when the next one is due.
+    if (group.length < 2) continue;
+
     const sorted = [...group].sort((a, b) => +new Date(a.date) - +new Date(b.date));
     const totalPaid = sorted.reduce((s, e) => s + e.amount, 0);
     const averagePayment = totalPaid / sorted.length;

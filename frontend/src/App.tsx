@@ -343,7 +343,7 @@ function App() {
             </p>
             <div className="onboard-actions">
               <button className="primary" onClick={loadSample} disabled={seeding}>
-                {seeding ? 'Loading…' : 'Load a sample week'}
+                {seeding ? 'Loading…' : 'Load sample data'}
               </button>
               <button className="ghost" onClick={() => document.getElementById('ledger')?.scrollIntoView({ behavior: 'smooth' })}>
                 Add my own records
@@ -757,7 +757,7 @@ function App() {
               <span className="chip">{entries.length} entries</span>
               {manual.length === 0 ? (
                 <button className="link" onClick={loadSample} disabled={seeding}>
-                  load sample week
+                  load sample data
                 </button>
               ) : (
                 <button className="link muted" onClick={clearAll}>

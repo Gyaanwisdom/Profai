@@ -306,7 +306,11 @@ const runBacktest = (flows: DailyFlow[]): Backtest => {
     const train = flows.slice(0, cut);
     const actual = flows[cut];
 
-    const predicted = smooth(train.map((f) => f.net));
+    // Validate the model that actually ships. Testing the flat mean while the
+    // projection applies weekday offsets measures the wrong thing — and
+    // understates accuracy badly on a business with a real weekly rhythm.
+    const profile = weekdayProfile(train);
+    const predicted = smooth(train.map((f) => f.net)) + offsetFor(profile, new Date(actual.date));
     const spread = stdDev(train.map((f) => f.net));
 
     errors.push(Math.abs(actual.net - predicted));

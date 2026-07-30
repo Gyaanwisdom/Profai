@@ -400,34 +400,84 @@ export const deleteEntry = (id: string): LedgerEntry[] =>
 
 export const clearLedger = (): LedgerEntry[] => saveLedger([]);
 
-// A realistic week for a small trader, sized against the ₦10,000 sandbox wallet.
-// Without this the app is unusable until someone hand-types ten records, which
-// is a poor first impression and a slow demo. Deliberately ends on a transport
-// spike so the anomaly detector has something true to find.
-const SAMPLE_WEEK: Array<[string, number, 'in' | 'out', number]> = [
-  ['POS sales', 1400, 'in', 6],
-  ['Supplier restock', 900, 'out', 6],
-  ['POS sales', 1250, 'in', 5],
-  ['Transport to market', 220, 'out', 5],
-  ['POS sales', 1100, 'in', 4],
-  ['Shop rent', 500, 'out', 4],
-  ['Supplier restock', 1050, 'out', 3],
-  ['POS sales', 870, 'in', 2],
-  ['Personal withdrawal', 600, 'out', 2],
-  ['POS sales', 640, 'in', 1],
-  ['Transport to market', 780, 'out', 1]
-];
+// Three weeks of a provision store's trading, sized against the ₦10,000 sandbox
+// wallet. Sample data, labelled as such — but every figure computed from it is
+// real, and the shape is drawn from how a market trader actually trades.
+//
+// Three weeks rather than one is deliberate: weekday seasonality needs two full
+// weeks before it will model a pattern, and the walk-forward backtest needs
+// history to validate against. A shorter sample leaves both silent, which
+// hides the two things that most distinguish this from bookkeeping.
+const DAY = 86_400_000;
+
+const buildSample = (): Array<{
+  description: string;
+  amount: number;
+  direction: 'in' | 'out';
+  daysAgo: number;
+}> => {
+  const rows: Array<{ description: string; amount: number; direction: 'in' | 'out'; daysAgo: number }> = [];
+
+  for (let daysAgo = 21; daysAgo >= 1; daysAgo -= 1) {
+    const weekday = new Date(Date.now() - daysAgo * DAY).getUTCDay();
+
+    // Saturday is market day; Sunday the shop is shut. This is the rhythm the
+    // forecaster should discover on its own — it is never told about it.
+    const takings =
+      weekday === 6 ? 3200 : weekday === 0 ? 0 : weekday === 5 ? 1800 : 1150;
+
+    if (takings > 0) {
+      rows.push({ description: 'POS sales', amount: takings, direction: 'in', daysAgo });
+    }
+
+    // Restocks from the same supplier roughly every third day — enough of a
+    // cadence for supplier intelligence to predict the next one.
+    if (daysAgo % 3 === 0) {
+      rows.push({ description: 'Mama Ngozi supplies', amount: 900, direction: 'out', daysAgo });
+    }
+
+    if (weekday !== 0) {
+      rows.push({ description: 'Transport to market', amount: 120, direction: 'out', daysAgo });
+    }
+
+    if (daysAgo === 14 || daysAgo === 7) {
+      rows.push({ description: 'Shop rent', amount: 700, direction: 'out', daysAgo });
+    }
+
+    if (daysAgo === 10) {
+      rows.push({ description: 'Personal withdrawal', amount: 1800, direction: 'out', daysAgo });
+    }
+  }
+
+  // Recent transport creep — a true anomaly for the detector to find, of the
+  // kind that quietly erodes a thin margin.
+  rows.push({ description: 'Transport to market', amount: 640, direction: 'out', daysAgo: 2 });
+  rows.push({ description: 'Transport to market', amount: 700, direction: 'out', daysAgo: 1 });
+
+  // A payment sent twice within the hour — the double-send that drains a small
+  // business, and the single most useful thing the risk checks catch.
+  rows.push({ description: 'Okada delivery', amount: 250, direction: 'out', daysAgo: 1 });
+  rows.push({ description: 'Okada delivery', amount: 250, direction: 'out', daysAgo: 1 });
+
+  // Well outside this trader's normal payment size, and to a name never paid
+  // before: the shape of both a fat-finger and a scam.
+  rows.push({ description: 'Emeka new supplier', amount: 4200, direction: 'out', daysAgo: 1 });
+
+  return rows;
+};
 
 export const seedSampleWeek = (): LedgerEntry[] => {
   const now = Date.now();
 
   return saveLedger(
-    SAMPLE_WEEK.map(([description, amount, direction, daysAgo]) => ({
+    buildSample().map((row, index) => ({
       id: crypto.randomUUID(),
-      date: new Date(now - daysAgo * 86_400_000).toISOString(),
-      description,
-      amount,
-      direction,
+      // Spread within the day so the duplicate pair lands minutes apart and the
+      // 48-hour duplicate window sees them as a genuine repeat.
+      date: new Date(now - row.daysAgo * DAY + index * 60_000).toISOString(),
+      description: row.description,
+      amount: row.amount,
+      direction: row.direction,
       category: 'other' as Category,
       origin: 'manual' as const
     }))
