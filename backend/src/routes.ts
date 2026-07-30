@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import * as bmoni from './bmoni.js';
 import { BmoniError } from './bmoni.js';
 import * as ai from './ai.js';
-import { buildForecast } from './forecast.js';
+import { buildForecast, simulate } from './forecast.js';
 import { buildLedger, manualNet, normaliseEntries } from './ledger.js';
 import { getSession, requireUserId, requireWalletId, updateSession } from './store.js';
 
@@ -207,6 +207,28 @@ router.post(
     const brief = await ai.generateBrief(forecast, entries);
 
     return { brief, forecast, generatedInMs: Date.now() - started };
+  })
+);
+
+// Decision support: what happens *if* — answered before the money moves.
+router.post(
+  '/simulate',
+  handle(async (req) => {
+    const { amount, direction } = req.body as { amount?: number | string; direction?: string };
+    const value = Number(amount);
+
+    if (!Number.isFinite(value) || value <= 0) {
+      throw new BmoniError('A positive amount is required', 400, '/simulate', null);
+    }
+
+    const { forecast, entries } = await loadForecast(req.body);
+    return {
+      scenario: simulate(forecast, entries, {
+        amount: value,
+        direction: direction === 'in' ? 'in' : 'out'
+      }),
+      forecast
+    };
   })
 );
 

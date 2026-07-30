@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as api from './api';
+import { ForecastChart } from './ForecastChart';
 import { naira } from './api';
 
 // Nothing in this file invents a number. Every figure is either read from the
@@ -36,6 +37,9 @@ function App() {
 
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState<Loadable<string>>(idle());
+
+  const [scenarioAmount, setScenarioAmount] = useState('');
+  const [scenario, setScenario] = useState<Loadable<{ scenario: api.Scenario; forecast: api.Forecast }>>(idle());
 
   const [banks, setBanks] = useState<api.Bank[]>([]);
   const [bankCode, setBankCode] = useState('');
@@ -110,6 +114,20 @@ function App() {
     const next = api.deleteEntry(id);
     setManual(next);
     await load(next);
+  };
+
+  const runScenario = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const amount = Number(scenarioAmount);
+    if (!Number.isFinite(amount) || amount <= 0) return;
+
+    setScenario({ data: null, error: null, loading: true });
+    try {
+      const result = await api.simulate({ amount, direction: 'out' }, manual);
+      setScenario({ data: result, error: null, loading: false });
+    } catch (error) {
+      setScenario({ data: null, error: describeError(error), loading: false });
+    }
   };
 
   const loadSample = async () => {
@@ -334,6 +352,125 @@ function App() {
             <p>Holds back 3 days of burn</p>
           </article>
         </section>
+
+        {/* ---------------- Prediction ---------------- */}
+        {f && hasHistory && (
+          <section className="card">
+            <div className="section-head">
+              <div>
+                <p className="label">Prediction</p>
+                <h2>Where your cash is heading</h2>
+              </div>
+              <span className="chip">{f.projected.length}-day projection</span>
+            </div>
+
+            <ForecastChart
+              projected={f.projected}
+              currentBalance={f.currentBalance}
+              compare={scenario.data?.scenario.projected ?? null}
+            />
+
+            <div className="predict-grid">
+              <div>
+                <span className="metric-label">If things go badly</span>
+                <strong>
+                  {f.worstCaseDaysToShortage === null
+                    ? 'Still positive'
+                    : `${f.worstCaseDaysToShortage} days`}
+                </strong>
+                <p>Runway if takings run a normal bad-week worse.</p>
+              </div>
+              <div>
+                <span className="metric-label">Daily swing</span>
+                <strong>{naira(f.volatility)}</strong>
+                <p>How much a typical day varies — sets the range width.</p>
+              </div>
+              <div>
+                <span className="metric-label">Model accuracy</span>
+                <strong>
+                  {f.backtest.runnable ? `±${naira(f.backtest.medianAbsError)}/day` : 'Not yet tested'}
+                </strong>
+                <p>
+                  {f.backtest.runnable
+                    ? `Checked against ${f.backtest.samples} past days · ${Math.round(f.backtest.withinBand * 100)}% inside range`
+                    : 'Needs about a week of history to self-check.'}
+                </p>
+              </div>
+            </div>
+
+            {f.weekdayProfile.length > 0 && (
+              <div className="weekdays">
+                <span className="metric-label">Your week</span>
+                <div className="weekday-row">
+                  {f.weekdayProfile.map((w) => (
+                    <div key={w.weekday} className={`weekday ${w.offset >= 0 ? 'up' : 'down'}`}>
+                      <span className="wd-name">{w.weekday.slice(0, 3)}</span>
+                      <span className="wd-val">
+                        {w.offset >= 0 ? '+' : '−'}
+                        {naira(Math.abs(w.offset))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="note">Compared with a typical day, from {f.observedDays} days of history.</p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ---------------- What-if ---------------- */}
+        {f && hasHistory && (
+          <section className="card">
+            <p className="label">Decision support</p>
+            <h2>Before you spend it</h2>
+            <p className="empty">
+              Test a decision against the same forecast — the dashed line shows what it would do to your
+              balance.
+            </p>
+
+            <form className="whatif" onSubmit={runScenario}>
+              <label>
+                <span>If I spend</span>
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="2000"
+                  value={scenarioAmount}
+                  onChange={(e) => setScenarioAmount(e.target.value)}
+                />
+              </label>
+              <button className="primary" type="submit" disabled={scenario.loading || !scenarioAmount}>
+                {scenario.loading ? 'Simulating…' : 'Simulate'}
+              </button>
+              {scenario.data && (
+                <button type="button" className="link muted" onClick={() => setScenario(idle())}>
+                  clear
+                </button>
+              )}
+            </form>
+
+            {scenario.error && <p className="error">{scenario.error}</p>}
+
+            {scenario.data && (
+              <div className={`verdict ${scenario.data.scenario.verdict}`}>
+                <strong>{scenario.data.scenario.headline}</strong>
+                <div className="verdict-facts">
+                  <span>
+                    Balance after: <b>{naira(scenario.data.scenario.balanceAfter)}</b>
+                  </span>
+                  {scenario.data.scenario.daysLost !== null && scenario.data.scenario.daysLost > 0 && (
+                    <span>
+                      Costs you <b>{scenario.data.scenario.daysLost} days</b> of runway
+                    </span>
+                  )}
+                  <span>
+                    Worst case in 14 days: <b>{naira(scenario.data.scenario.worstCaseAfter)}</b>
+                  </span>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* ---------------- Explainability ---------------- */}
         {f && (

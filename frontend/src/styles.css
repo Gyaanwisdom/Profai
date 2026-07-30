@@ -365,6 +365,182 @@ main {
   color: var(--muted);
 }
 
+/* ---------- forecast chart ---------- */
+
+.chart {
+  margin: 0 0 1.2rem;
+}
+
+.chart svg {
+  width: 100%;
+  height: 200px;
+  display: block;
+  overflow: visible;
+}
+
+.chart-zero {
+  fill: var(--danger);
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.chart figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.chart figcaption strong {
+  color: var(--text);
+}
+
+.chart figcaption .risk {
+  color: var(--danger);
+}
+
+.predict-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.predict-grid strong {
+  display: block;
+  font-size: 1.25rem;
+  margin: 0.3rem 0 0.2rem;
+}
+
+.predict-grid p {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ---------- weekly pattern ---------- */
+
+.weekdays {
+  margin-top: 1.2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.weekday-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: 0.5rem;
+  margin: 0.6rem 0 0.5rem;
+}
+
+.weekday {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.55rem 0.3rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border-bottom: 2px solid transparent;
+}
+
+.weekday.up {
+  border-bottom-color: var(--accent);
+}
+
+.weekday.down {
+  border-bottom-color: var(--danger);
+}
+
+.wd-name {
+  font-size: 0.7rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.wd-val {
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.weekday.up .wd-val {
+  color: var(--accent);
+}
+
+.weekday.down .wd-val {
+  color: var(--danger);
+}
+
+/* ---------- what-if ---------- */
+
+.whatif {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin: 0.9rem 0;
+}
+
+.whatif label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.whatif span {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.whatif input {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.6rem 0.75rem;
+  width: 160px;
+}
+
+.verdict {
+  padding: 1rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--muted);
+}
+
+.verdict.safe {
+  border-left-color: var(--accent);
+}
+
+.verdict.tight {
+  border-left-color: var(--warn);
+}
+
+.verdict.risky {
+  border-left-color: var(--danger);
+}
+
+.verdict strong {
+  display: block;
+  margin-bottom: 0.6rem;
+}
+
+.verdict-facts {
+  display: flex;
+  gap: 1.2rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.verdict-facts b {
+  color: var(--text);
+}
+
 /* ---------- lists ---------- */
 
 .basis,

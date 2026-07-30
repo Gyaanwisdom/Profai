@@ -41,6 +41,28 @@ export type Anomaly = {
   detail: string;
 };
 
+export type ProjectedDay = {
+  date: string;
+  balance: number;
+  low: number;
+  high: number;
+};
+
+export type WeekdayFactor = {
+  weekday: string;
+  offset: number;
+  observations: number;
+};
+
+export type Backtest = {
+  runnable: boolean;
+  samples: number;
+  meanAbsError: number;
+  medianAbsError: number;
+  withinBand: number;
+  detail: string;
+};
+
 export type Forecast = {
   currentBalance: number;
   walletBalance: number;
@@ -49,12 +71,27 @@ export type Forecast = {
   avgDailyInflow: number;
   avgDailyOutflow: number;
   netDailyBurn: number;
+  volatility: number;
   daysToShortage: number | null;
+  worstCaseDaysToShortage: number | null;
   safeToSpendToday: number;
-  projected: Array<{ date: string; balance: number }>;
+  projected: ProjectedDay[];
+  weekdayProfile: WeekdayFactor[];
+  backtest: Backtest;
   anomalies: Anomaly[];
   healthScore: number;
   basis: string[];
+};
+
+export type Scenario = {
+  verdict: 'safe' | 'tight' | 'risky';
+  headline: string;
+  balanceAfter: number;
+  daysToShortageBefore: number | null;
+  daysToShortageAfter: number | null;
+  daysLost: number | null;
+  worstCaseAfter: number;
+  projected: ProjectedDay[];
 };
 
 export type Brief = {
@@ -132,6 +169,15 @@ export const getForecast = (entries: LedgerEntry[]) =>
 
 export const getBrief = (entries: LedgerEntry[]) =>
   request<BriefResponse>('/api/brief', { method: 'POST', body: JSON.stringify({ entries }) });
+
+export const simulate = (
+  decision: { amount: number; direction: 'in' | 'out' },
+  entries: LedgerEntry[]
+) =>
+  request<{ scenario: Scenario; forecast: Forecast }>('/api/simulate', {
+    method: 'POST',
+    body: JSON.stringify({ ...decision, entries })
+  });
 
 export const ask = (question: string, entries: LedgerEntry[]) =>
   request<{ answer: string }>('/api/ask', {

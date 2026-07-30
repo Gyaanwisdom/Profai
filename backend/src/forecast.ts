@@ -21,6 +21,38 @@ export type Anomaly = {
   detail: string;
 };
 
+// A projected day carries its uncertainty. A single line would imply precision
+// the data does not support — the band is what makes this a forecast rather
+// than an extrapolated average.
+export type ProjectedDay = {
+  date: string;
+  balance: number;
+  low: number;
+  high: number;
+};
+
+// Additive, not multiplicative. A ratio against the mean explodes when the mean
+// sits near zero — which is precisely the case for a break-even trader — and can
+// even go negative, which is meaningless as a multiplier. An offset in naira is
+// numerically stable and reads better: "Saturdays bring ₦1,800 more than usual".
+export type WeekdayFactor = {
+  weekday: string;
+  offset: number;
+  observations: number;
+};
+
+// Walk-forward validation: predict a day using only the days before it, then
+// compare against what actually happened. This is the honest way to claim the
+// forecast works — and it reports its own error rather than asserting accuracy.
+export type Backtest = {
+  runnable: boolean;
+  samples: number;
+  meanAbsError: number;
+  medianAbsError: number;
+  withinBand: number; // share of days the actual fell inside the predicted band
+  detail: string;
+};
+
 export type Forecast = {
   currentBalance: number;
   observedDays: number;
@@ -28,9 +60,13 @@ export type Forecast = {
   avgDailyInflow: number;
   avgDailyOutflow: number;
   netDailyBurn: number;
+  volatility: number;
   daysToShortage: number | null;
+  worstCaseDaysToShortage: number | null;
   safeToSpendToday: number;
-  projected: Array<{ date: string; balance: number }>;
+  projected: ProjectedDay[];
+  weekdayProfile: WeekdayFactor[];
+  backtest: Backtest;
   anomalies: Anomaly[];
   healthScore: number;
   basis: string[];
@@ -147,6 +183,133 @@ export const detectAnomalies = (flows: DailyFlow[], entries: LedgerEntry[]): Ano
   return anomalies.sort((a, b) => b.multiple - a.multiple);
 };
 
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+// Small traders have intensely uneven weeks — market days, Sunday closures. A
+// flat average smears that out and predicts a Saturday like a Tuesday.
+//
+// Requires two full weeks before it will apply: with one observation per
+// weekday the "pattern" is just that day's noise, and a confidently wrong
+// weekly shape is worse than no shape at all.
+export const weekdayProfile = (flows: DailyFlow[]): WeekdayFactor[] => {
+  if (flows.length < 14) {
+    return [];
+  }
+
+  const overallMean = flows.reduce((sum, f) => sum + f.net, 0) / flows.length;
+
+  const buckets = new Map<number, number[]>();
+  for (const flow of flows) {
+    const day = new Date(flow.date).getUTCDay();
+    buckets.set(day, [...(buckets.get(day) ?? []), flow.net]);
+  }
+
+  const factors: WeekdayFactor[] = [];
+  for (const [day, values] of [...buckets.entries()].sort((a, b) => a[0] - b[0])) {
+    if (values.length < 2) continue;
+    const mean = values.reduce((s, v) => s + v, 0) / values.length;
+    factors.push({
+      weekday: WEEKDAYS[day],
+      // Damped toward zero so one unusual week cannot dominate the weekly shape.
+      offset: Math.round(0.6 * (mean - overallMean)),
+      observations: values.length
+    });
+  }
+
+  return factors.length >= 5 ? factors : [];
+};
+
+// Standard deviation of daily net flow — how unpredictable this business is.
+// Drives the width of the projection band.
+const stdDev = (values: number[]): number => {
+  if (values.length < 2) return 0;
+  const mean = values.reduce((s, v) => s + v, 0) / values.length;
+  const variance = values.reduce((s, v) => s + (v - mean) ** 2, 0) / (values.length - 1);
+  return Math.sqrt(variance);
+};
+
+const offsetFor = (profile: WeekdayFactor[], date: Date): number => {
+  if (!profile.length) return 0;
+  return profile.find((f) => f.weekday === WEEKDAYS[date.getUTCDay()])?.offset ?? 0;
+};
+
+const project = (
+  currentBalance: number,
+  dailyNet: number,
+  volatility: number,
+  profile: WeekdayFactor[],
+  horizonDays: number,
+  from = Date.now()
+): ProjectedDay[] => {
+  const days: ProjectedDay[] = [];
+  let running = currentBalance;
+
+  for (let day = 1; day <= horizonDays; day += 1) {
+    const date = new Date(from + day * DAY_MS);
+    running += dailyNet + offsetFor(profile, date);
+
+    // Uncertainty compounds with the square root of time — the standard random
+    // walk result. Day 9 is not nine times as uncertain as day 1.
+    const spread = volatility * Math.sqrt(day);
+
+    days.push({
+      date: date.toISOString().slice(0, 10),
+      balance: Math.round(running),
+      low: Math.round(running - spread),
+      high: Math.round(running + spread)
+    });
+  }
+
+  return days;
+};
+
+// Predicts each day from only the days before it, then measures the miss.
+const runBacktest = (flows: DailyFlow[]): Backtest => {
+  const MIN_TRAIN = 4;
+  if (flows.length < MIN_TRAIN + 2) {
+    return {
+      runnable: false,
+      samples: 0,
+      meanAbsError: 0,
+      medianAbsError: 0,
+      withinBand: 0,
+      detail: `Needs ${MIN_TRAIN + 2} days of history to validate itself; there are ${flows.length}.`
+    };
+  }
+
+  const errors: number[] = [];
+  let inBand = 0;
+
+  for (let cut = MIN_TRAIN; cut < flows.length; cut += 1) {
+    const train = flows.slice(0, cut);
+    const actual = flows[cut];
+
+    const predicted = smooth(train.map((f) => f.net));
+    const spread = stdDev(train.map((f) => f.net));
+
+    errors.push(Math.abs(actual.net - predicted));
+    if (actual.net >= predicted - spread && actual.net <= predicted + spread) {
+      inBand += 1;
+    }
+  }
+
+  const sorted = [...errors].sort((a, b) => a - b);
+  const meanAbsError = errors.reduce((s, e) => s + e, 0) / errors.length;
+  const medianAbsError = sorted[Math.floor(sorted.length / 2)];
+  const withinBand = inBand / errors.length;
+
+  return {
+    runnable: true,
+    samples: errors.length,
+    meanAbsError: Math.round(meanAbsError),
+    medianAbsError: Math.round(medianAbsError),
+    withinBand: Number(withinBand.toFixed(2)),
+    detail: `Tested on ${errors.length} past day${errors.length === 1 ? '' : 's'}: typical miss ₦${Math.round(
+      medianAbsError
+    ).toLocaleString()}/day, and ${Math.round(withinBand * 100)}% of days landed inside the predicted range.`
+  };
+};
+
 export const buildForecast = (entries: LedgerEntry[], currentBalance: number, horizonDays = 14): Forecast => {
   const flows = toDailyFlows(entries);
   const observedDays = flows.length;
@@ -155,19 +318,20 @@ export const buildForecast = (entries: LedgerEntry[], currentBalance: number, ho
   const avgDailyInflow = smooth(flows.map((flow) => flow.inflow));
   const avgDailyOutflow = smooth(flows.map((flow) => flow.outflow));
   const netDailyBurn = avgDailyOutflow - avgDailyInflow;
+  const volatility = stdDev(flows.map((flow) => flow.net));
 
-  const projected: Array<{ date: string; balance: number }> = [];
-  let running = currentBalance;
-  for (let day = 1; day <= horizonDays; day += 1) {
-    running -= netDailyBurn;
-    projected.push({
-      date: new Date(Date.now() + day * DAY_MS).toISOString().slice(0, 10),
-      balance: Math.round(running)
-    });
-  }
+  const profile = weekdayProfile(flows);
+  const projected = project(currentBalance, -netDailyBurn, volatility, profile, horizonDays);
+  const backtest = runBacktest(flows);
 
   // Only meaningful when actually losing money; otherwise there is no shortage.
   const daysToShortage = netDailyBurn > 0 ? Math.max(0, Math.floor(currentBalance / netDailyBurn)) : null;
+
+  // The number that should drive a decision: how fast the money could go if the
+  // next fortnight runs a standard deviation worse than the central estimate.
+  const worstCaseBurn = netDailyBurn + volatility;
+  const worstCaseDaysToShortage =
+    worstCaseBurn > 0 ? Math.max(0, Math.floor(currentBalance / worstCaseBurn)) : null;
 
   const reserve = Math.max(0, netDailyBurn) * RESERVE_DAYS;
   const safeToSpendToday = Math.max(0, Math.round(currentBalance - reserve));
@@ -180,8 +344,23 @@ export const buildForecast = (entries: LedgerEntry[], currentBalance: number, ho
     netDailyBurn > 0
       ? `Net burn is ₦${Math.round(netDailyBurn).toLocaleString()}/day, so the balance is trending down.`
       : `Money in exceeds money out by ₦${Math.round(-netDailyBurn).toLocaleString()}/day, so there is no projected shortage.`,
+    `Day-to-day swing is about ₦${Math.round(volatility).toLocaleString()}, which sets how wide the projected range is.`,
     `Safe-to-spend holds back ${RESERVE_DAYS} days of burn as reserve.`
   ];
+
+  if (profile.length) {
+    const busiest = [...profile].sort((a, b) => b.offset - a.offset)[0];
+    const quietest = [...profile].sort((a, b) => a.offset - b.offset)[0];
+    basis.push(
+      `${busiest.weekday}s run about ₦${Math.abs(busiest.offset).toLocaleString()} better than a typical day and ${quietest.weekday}s about ₦${Math.abs(quietest.offset).toLocaleString()} worse, so the projection is shaped by weekday.`
+    );
+  } else if (observedDays >= 7) {
+    basis.push('Not enough repeated weekdays yet to model a weekly pattern — the projection treats every day the same.');
+  }
+
+  if (backtest.runnable) {
+    basis.push(backtest.detail);
+  }
 
   if (confidence === 'none') {
     basis.push('No transaction history yet — add entries or sync wallet activity before trusting any projection.');
@@ -196,12 +375,84 @@ export const buildForecast = (entries: LedgerEntry[], currentBalance: number, ho
     avgDailyInflow: Math.round(avgDailyInflow),
     avgDailyOutflow: Math.round(avgDailyOutflow),
     netDailyBurn: Math.round(netDailyBurn),
+    volatility: Math.round(volatility),
     daysToShortage,
+    worstCaseDaysToShortage,
     safeToSpendToday,
     projected,
+    weekdayProfile: profile,
+    backtest,
     anomalies,
     healthScore: scoreHealth({ netDailyBurn, daysToShortage, anomalies, confidence }),
     basis
+  };
+};
+
+/* ------------------------------------------------------------------ */
+/* Decision support                                                    */
+/*                                                                     */
+/* The difference between "here is what will happen" and "here is what */
+/* happens if you do this". Simulates a decision against the same      */
+/* model before the owner commits to it.                              */
+/* ------------------------------------------------------------------ */
+
+export type Scenario = {
+  verdict: 'safe' | 'tight' | 'risky';
+  headline: string;
+  balanceAfter: number;
+  daysToShortageBefore: number | null;
+  daysToShortageAfter: number | null;
+  daysLost: number | null;
+  worstCaseAfter: number;
+  projected: ProjectedDay[];
+};
+
+export const simulate = (
+  forecast: Forecast,
+  entries: LedgerEntry[],
+  decision: { amount: number; direction: 'in' | 'out' }
+): Scenario => {
+  const delta = decision.direction === 'out' ? -Math.abs(decision.amount) : Math.abs(decision.amount);
+  const balanceAfter = forecast.currentBalance + delta;
+
+  const flows = toDailyFlows(entries);
+  const profile = weekdayProfile(flows);
+  const projected = project(balanceAfter, -forecast.netDailyBurn, forecast.volatility, profile, 14);
+
+  const daysAfter =
+    forecast.netDailyBurn > 0 ? Math.max(0, Math.floor(balanceAfter / forecast.netDailyBurn)) : null;
+
+  const daysLost =
+    forecast.daysToShortage !== null && daysAfter !== null ? forecast.daysToShortage - daysAfter : null;
+
+  // Worst case is what should decide it: the low edge of the band two weeks out.
+  const worstCaseAfter = projected[projected.length - 1]?.low ?? balanceAfter;
+
+  let verdict: Scenario['verdict'] = 'safe';
+  if (balanceAfter < 0 || worstCaseAfter < 0) {
+    verdict = 'risky';
+  } else if (balanceAfter < forecast.safeToSpendToday * 0.25 || (daysAfter !== null && daysAfter < 7)) {
+    verdict = 'tight';
+  }
+
+  const money = (value: number) => `₦${Math.round(value).toLocaleString()}`;
+
+  const headline =
+    verdict === 'risky'
+      ? `Risky — this could put you ${money(Math.abs(Math.min(0, worstCaseAfter)))} short within two weeks.`
+      : verdict === 'tight'
+        ? `Tight — doable, but it leaves little room if takings dip.`
+        : `Safe — you would still hold ${money(balanceAfter)} afterwards.`;
+
+  return {
+    verdict,
+    headline,
+    balanceAfter: Math.round(balanceAfter),
+    daysToShortageBefore: forecast.daysToShortage,
+    daysToShortageAfter: daysAfter,
+    daysLost,
+    worstCaseAfter,
+    projected
   };
 };
 
