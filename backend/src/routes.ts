@@ -13,7 +13,7 @@ import {
   type Policy
 } from './insights.js';
 import { LANGUAGES, processVoiceNote, type SpokenLanguage } from './voice.js';
-import { getSession, requireUserId, requireWalletId, updateSession } from './store.js';
+import { issueToken, resolveIdentity } from './account.js';
 
 const router = Router();
 
@@ -48,65 +48,98 @@ const verifyWebhookSignature = (req: Request, secret: string): boolean => {
   }
 };
 
-router.get('/status', (_req: Request, res: Response) => {
+router.get('/status', (req: Request, res: Response) => {
+  let account: { firstName: string; smartWalletAddress: string; isDemo: boolean } | null = null;
+  try {
+    const id = resolveIdentity(req);
+    account = { firstName: id.firstName, smartWalletAddress: id.smartWalletAddress, isDemo: id.isDemo };
+  } catch {
+    account = null;
+  }
+
   res.json({
     status: 'ok',
     bmoniConfigured: bmoni.isConfigured(),
     signerConfigured: Boolean(process.env.OWNER_PRIVATE_KEY?.trim()),
     aiConfigured: ai.isAiConfigured(),
-    session: getSession()
+    account
   });
 });
 
 /* ---------------------------------------------------------------- */
-/* Setup — run once, in this order, to provision the sandbox account */
+/* Accounts                                                          */
+/*                                                                   */
+/* One PilotAI account is one BMONI user with its own smart wallet.  */
+/* BMONI is the identity and KYC rail, so there is no second one to  */
+/* maintain — and every record, forecast and payout is attributable  */
+/* to a real BMONI user rather than a shared demo wallet.            */
 /* ---------------------------------------------------------------- */
 
 router.post(
-  '/setup/user',
+  '/account',
   handle(async (req) => {
     const { firstName, email, phoneNumber } = req.body as Record<string, string>;
-    if (!firstName || !email || !phoneNumber) {
-      throw new BmoniError('firstName, email and phoneNumber are required', 400, '/setup/user', null);
+
+    if (!firstName?.trim() || !phoneNumber?.trim()) {
+      throw new BmoniError('firstName and phoneNumber are required', 400, '/account', null);
     }
 
-    // Use the phone number you can be reached on — BMONI staff credit test funds
-    // against the number supplied here.
-    const user = await bmoni.createUser({ firstName, email, phoneNumber });
-    updateSession({ bmoniUserId: user.bmoniUserId });
-    return user;
-  })
-);
+    // BMONI requires a unique email per user; derive one when none is given so
+    // an owner is never blocked by not having an email address.
+    const resolvedEmail =
+      email?.trim() || `pilotai.${phoneNumber.replace(/\D/g, '')}.${Date.now()}@example.com`;
 
-router.post(
-  '/setup/wallet',
-  handle(async () => {
-    const wallet = await bmoni.createSmartWallet(requireUserId(), 'CNGN');
-    updateSession({ smartWalletId: wallet.id, smartWalletAddress: wallet.address });
-    return wallet;
+    // The documented order matters — calls fail out of sequence.
+    const user = await bmoni.createUser({
+      firstName: firstName.trim(),
+      email: resolvedEmail,
+      phoneNumber: phoneNumber.trim()
+    });
+
+    const wallet = await bmoni.createSmartWallet(user.bmoniUserId, 'CNGN');
+
+    // Best-effort: the NGN rail is needed to move money, but an account is still
+    // useful for records and forecasting if activation is unavailable.
+    let railStarted = false;
+    try {
+      await bmoni.startNigeriaOnboarding(user.bmoniUserId, {
+        bvn: '22222222222',
+        ngnWalletAddress: wallet.address,
+        ngnWalletIndex: 0
+      });
+      railStarted = true;
+    } catch {
+      railStarted = false;
+    }
+
+    const identity = {
+      bmoniUserId: user.bmoniUserId,
+      smartWalletId: wallet.id,
+      smartWalletAddress: wallet.address,
+      firstName: firstName.trim()
+    };
+
+    return {
+      account: identity,
+      // Signed server-side; the client replays it and cannot forge another.
+      accountToken: issueToken(identity),
+      railStarted,
+      fundingNote: `Ask BMONI staff to credit test funds against ${phoneNumber.trim()}.`
+    };
   })
 );
 
 router.get(
-  '/setup/onboarding-status',
-  handle(async () => bmoni.getOnboardingStatus(requireUserId()))
-);
-
-router.post(
-  '/setup/start-nigeria',
+  '/account',
   handle(async (req) => {
-    const session = getSession();
-    const {
-      bvn = '22222222222',
-      ngnWalletAddress = session.smartWalletAddress,
-      ngnWalletIndex = 0
-    } = req.body as { bvn?: string; ngnWalletAddress?: string; ngnWalletIndex?: number };
-
-    if (!ngnWalletAddress) {
-      throw new BmoniError('ngnWalletAddress is required (create the wallet first)', 400, '/setup/start-nigeria', null);
-    }
-
-    return bmoni.startNigeriaOnboarding(requireUserId(), { bvn, ngnWalletAddress, ngnWalletIndex });
+    const id = resolveIdentity(req);
+    return {
+      firstName: id.firstName,
+      bmoniUserId: id.bmoniUserId,
+      smartWalletAddress: id.smartWalletAddress,
+      isDemo: id.isDemo,
+      onboarding: await bmoni.getOnboardingStatus(id.bmoniUserId)
+    };
   })
 );
 
@@ -116,8 +149,8 @@ router.post(
 
 router.get(
   '/balance',
-  handle(async () => {
-    const balances = await bmoni.getBalances(requireUserId());
+  handle(async (req) => {
+    const balances = await bmoni.getBalances(resolveIdentity(req).bmoniUserId);
 
     // Wallets are created as CNGN but the balance reports its currency as NGN.
     const primary = balances.find((entry) => /^C?NGN$/i.test(entry.currency ?? '')) ?? balances[0];
@@ -135,8 +168,9 @@ router.get(
 
 router.get(
   '/transactions',
-  handle(async () => {
-    const page = await bmoni.getTransactions(requireUserId(), requireWalletId());
+  handle(async (req) => {
+    const identity = resolveIdentity(req);
+    const page = await bmoni.getTransactions(identity.bmoniUserId, identity.smartWalletId);
 
     return page.transactions.map((tx) => ({
       id: tx.id,
@@ -150,12 +184,12 @@ router.get(
 
 router.get(
   '/wallets',
-  handle(async () => bmoni.listWallets(requireUserId()))
+  handle(async (req) => bmoni.listWallets(resolveIdentity(req).bmoniUserId))
 );
 
 router.get(
   '/deposit-account',
-  handle(async () => bmoni.getDepositAccount(requireUserId(), 'NGN'))
+  handle(async (req) => bmoni.getDepositAccount(resolveIdentity(req).bmoniUserId, 'NGN'))
 );
 
 /* ---------------------------------------------------------------- */
@@ -167,10 +201,9 @@ router.get(
 /* ---------------------------------------------------------------- */
 
 // Shared by every intelligence route: real balance + merged ledger + forecast.
-const loadForecast = async (body: unknown) => {
-  const userId = requireUserId();
-  const walletId = requireWalletId();
-  const manual = normaliseEntries((body as { entries?: unknown } | null)?.entries);
+const loadForecast = async (req: Request) => {
+  const { bmoniUserId: userId, smartWalletId: walletId } = resolveIdentity(req);
+  const manual = normaliseEntries((req.body as { entries?: unknown } | null)?.entries);
 
   const [balances, entries] = await Promise.all([
     bmoni.getBalances(userId),
@@ -192,7 +225,7 @@ const loadForecast = async (body: unknown) => {
 router.post(
   '/forecast',
   handle(async (req) => {
-    const { forecast, walletBalance, entries } = await loadForecast(req.body);
+    const { forecast, walletBalance, entries } = await loadForecast(req);
     const body = (req.body ?? {}) as { policy?: Policy; savingsTarget?: number };
 
     const suppliers = supplierIntelligence(entries, forecast);
@@ -213,7 +246,7 @@ router.post(
 router.post(
   '/brief',
   handle(async (req) => {
-    const { forecast, entries } = await loadForecast(req.body);
+    const { forecast, entries } = await loadForecast(req);
 
     if (forecast.confidence === 'none') {
       throw new BmoniError(
@@ -282,7 +315,7 @@ router.post(
       throw new BmoniError('A positive amount is required', 400, '/simulate', null);
     }
 
-    const { forecast, entries } = await loadForecast(req.body);
+    const { forecast, entries } = await loadForecast(req);
     return {
       scenario: simulate(forecast, entries, {
         amount: value,
@@ -301,7 +334,7 @@ router.post(
       throw new BmoniError('question is required', 400, '/ask', null);
     }
 
-    const { forecast, entries } = await loadForecast(req.body);
+    const { forecast, entries } = await loadForecast(req);
     return { answer: await ai.answerQuestion(question, forecast, entries) };
   })
 );
@@ -312,7 +345,7 @@ router.post(
 
 router.get(
   '/banks',
-  handle(async () => bmoni.listNigerianBanks(requireUserId()))
+  handle(async (req) => bmoni.listNigerianBanks(resolveIdentity(req).bmoniUserId))
 );
 
 router.post(
@@ -323,7 +356,7 @@ router.post(
       throw new BmoniError('accountNumber and bankCode are required', 400, '/payout/verify', null);
     }
 
-    return bmoni.verifyNigerianAccount(requireUserId(), { accountNumber, bankCode });
+    return bmoni.verifyNigerianAccount(resolveIdentity(req).bmoniUserId, { accountNumber, bankCode });
   })
 );
 
@@ -347,8 +380,8 @@ router.post(
       throw new BmoniError('accountNumber, bankCode and amount are required', 400, '/payout', null);
     }
 
-    const userId = requireUserId();
-    const walletId = requireWalletId();
+    const userId = resolveIdentity(req).bmoniUserId;
+    const walletId = resolveIdentity(req).smartWalletId;
 
     // Note: the sandbox resolves a name for any well-formed account number, so
     // this confirms reachability of the endpoint, not that the payee is real.
@@ -367,7 +400,6 @@ router.post(
     });
 
     const signed = await bmoni.signProposal(userId, proposal.proposalId);
-    updateSession({ withdrawalAccountId: account.id, lastProposalId: proposal.proposalId });
 
     return { proposalId: proposal.proposalId, status: signed.status ?? proposal.status, recipient: verified, signed };
   })
@@ -375,7 +407,7 @@ router.post(
 
 router.get(
   '/payout/:proposalId',
-  handle(async (req) => bmoni.getProposal(requireUserId(), req.params.proposalId))
+  handle(async (req) => bmoni.getProposal(resolveIdentity(req).bmoniUserId, req.params.proposalId))
 );
 
 /* ---------------------------------------------------------------- */

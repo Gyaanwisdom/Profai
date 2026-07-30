@@ -56,6 +56,11 @@ function App() {
   // wallet activity) comes back from the forecast call.
   const [manual, setManual] = useState<api.LedgerEntry[]>(() => api.loadLedger());
   const [settings, setSettings] = useState<api.Settings>(() => api.loadSettings());
+  const [account, setAccount] = useState<api.StoredAccount | null>(() => api.loadAccount());
+  const [signupName, setSignupName] = useState('');
+  const [signupPhone, setSignupPhone] = useState('');
+  const [signingUp, setSigningUp] = useState(false);
+  const [signupError, setSignupError] = useState<string | null>(null);
 
   const load = useCallback(async (entries: api.LedgerEntry[], config: api.Settings) => {
     setBalance((s) => ({ ...s, loading: true }));
@@ -131,6 +136,26 @@ function App() {
   const updateSettings = (next: api.Settings) => {
     setSettings(api.saveSettings(next));
     void load(manual, next);
+  };
+
+  const createAccount = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!signupName.trim() || !signupPhone.trim()) return;
+
+    setSigningUp(true);
+    setSignupError(null);
+    try {
+      const stored = await api.createAccount({
+        firstName: signupName.trim(),
+        phoneNumber: signupPhone.trim()
+      });
+      setAccount(stored);
+      await load(manual, settings);
+    } catch (error) {
+      setSignupError(describeError(error));
+    } finally {
+      setSigningUp(false);
+    }
   };
 
   const runScenario = async (event: React.FormEvent) => {
@@ -246,7 +271,7 @@ function App() {
               <span className="dot down" />
               <span>Backend unreachable</span>
             </>
-          ) : !status.session.smartWalletAddress ? (
+          ) : !status.account ? (
             <>
               <span className="dot warn" />
               <div className="conn-text">
@@ -258,8 +283,10 @@ function App() {
             <>
               <span className="dot live" />
               <div className="conn-text">
-                <strong>Live BMONI sandbox</strong>
-                <code>{status.session.smartWalletAddress}</code>
+                <strong>
+                  {status.account?.isDemo ? 'Shared demo wallet' : `${status.account?.firstName}'s wallet`}
+                </strong>
+                <code>{status.account?.smartWalletAddress}</code>
               </div>
             </>
           )}
@@ -267,6 +294,41 @@ function App() {
       </header>
 
       <main>
+        {/* ---------------- Account ---------------- */}
+        {/* Without an account every visitor shares one sandbox wallet, so
+            records cannot be attributed to anyone. One account is one BMONI
+            user with its own wallet. */}
+        {!account && (
+          <section className="card signup">
+            <p className="label">Your account</p>
+            <h2>Create your business account</h2>
+            <p className="onboard-copy">
+              This creates your own BMONI wallet, so your records and payments belong to you rather than a
+              shared demo. Your phone number is what BMONI matches test funding against.
+            </p>
+            <form className="signup-form" onSubmit={createAccount}>
+              <input
+                placeholder="Your name"
+                value={signupName}
+                onChange={(e) => setSignupName(e.target.value)}
+              />
+              <input
+                placeholder="Phone e.g. +2348012345678"
+                value={signupPhone}
+                onChange={(e) => setSignupPhone(e.target.value)}
+              />
+              <button className="primary" type="submit" disabled={signingUp}>
+                {signingUp ? 'Creating…' : 'Create account'}
+              </button>
+            </form>
+            {signupError && <p className="error">{signupError}</p>}
+            <p className="onboard-note">
+              You can look around on the shared demo wallet without an account — but nothing you record will
+              be yours.
+            </p>
+          </section>
+        )}
+
         {/* ---------------- First run ---------------- */}
         {/* Everything downstream needs records to exist. Rather than silently
             disabling half the UI, say so and offer a one-click way through. */}
@@ -918,6 +980,14 @@ function App() {
 
       <footer className="foot">
         <span>PilotAI — BMONI sandbox. All figures live; no sample data.</span>
+        {account && (
+          <button
+            className="link muted"
+            onClick={() => { api.signOut(); window.location.reload(); }}
+          >
+            sign out of {account.account.firstName}&apos;s account
+          </button>
+        )}
         {status && (
           <span className="flags">
             BMONI {status.bmoniConfigured ? '✓' : '✗'} · signer {status.signerConfigured ? '✓' : '✗'} · AI{' '}

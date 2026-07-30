@@ -7,11 +7,7 @@ export type Status = {
   bmoniConfigured: boolean;
   signerConfigured: boolean;
   aiConfigured: boolean;
-  session: {
-    bmoniUserId?: string;
-    smartWalletId?: string;
-    smartWalletAddress?: string;
-  };
+  account: { firstName: string; smartWalletAddress: string; isDemo: boolean } | null;
 };
 
 export type Balance = {
@@ -203,10 +199,61 @@ export class ApiError extends Error {
   }
 }
 
+/* ---------------------------------------------------------------- */
+/* Account                                                           */
+/*                                                                   */
+/* One PilotAI account is one BMONI user with its own wallet. The    */
+/* token is signed by the server; we only store and replay it, and   */
+/* it cannot be edited into someone else's identity.                 */
+/* ---------------------------------------------------------------- */
+
+const ACCOUNT_KEY = 'pilotai.account.v1';
+
+export type Account = {
+  bmoniUserId: string;
+  smartWalletId: string;
+  smartWalletAddress: string;
+  firstName: string;
+};
+
+export type StoredAccount = { account: Account; accountToken: string };
+
+export const loadAccount = (): StoredAccount | null => {
+  try {
+    const raw = window.localStorage.getItem(ACCOUNT_KEY);
+    return raw ? (JSON.parse(raw) as StoredAccount) : null;
+  } catch {
+    return null;
+  }
+};
+
+const saveAccount = (stored: StoredAccount): StoredAccount => {
+  try {
+    window.localStorage.setItem(ACCOUNT_KEY, JSON.stringify(stored));
+  } catch {
+    // Private-mode browsers refuse writes; the session copy still works.
+  }
+  return stored;
+};
+
+export const signOut = () => {
+  try {
+    window.localStorage.removeItem(ACCOUNT_KEY);
+  } catch {
+    // Nothing to do — the caller reloads either way.
+  }
+};
+
 const request = async <T>(path: string, options: RequestInit = {}): Promise<T> => {
+  const stored = loadAccount();
+
   const res = await fetch(`${apiBase}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(stored ? { 'x-pilotai-account': stored.accountToken } : {}),
+      ...(options.headers as Record<string, string> | undefined)
+    }
   });
 
   const text = await res.text();
@@ -223,6 +270,19 @@ const request = async <T>(path: string, options: RequestInit = {}): Promise<T> =
   }
 
   return body as T;
+};
+
+export const createAccount = async (input: {
+  firstName: string;
+  phoneNumber: string;
+  email?: string;
+}): Promise<StoredAccount> => {
+  const result = await request<StoredAccount & { railStarted: boolean; fundingNote: string }>('/api/account', {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
+
+  return saveAccount({ account: result.account, accountToken: result.accountToken });
 };
 
 export const getStatus = () => request<Status>('/api/status');
