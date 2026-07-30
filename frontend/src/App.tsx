@@ -185,19 +185,30 @@ function App() {
             <span>AI CFO for Nigerian micro-business</span>
           </div>
         </div>
+        {/* Three distinct states. Collapsing "can't reach the API" into the
+            same message as "API is up but has no wallet configured" sends you
+            debugging the network when the real fix is an env var. */}
         <div className="conn">
-          {status?.session.smartWalletAddress ? (
+          {!status ? (
+            <>
+              <span className="dot down" />
+              <span>Backend unreachable</span>
+            </>
+          ) : !status.session.smartWalletAddress ? (
+            <>
+              <span className="dot warn" />
+              <div className="conn-text">
+                <strong>Backend up · wallet not configured</strong>
+                <span className="conn-hint">set BMONI_DEMO_* env vars</span>
+              </div>
+            </>
+          ) : (
             <>
               <span className="dot live" />
               <div className="conn-text">
                 <strong>Live BMONI sandbox</strong>
                 <code>{status.session.smartWalletAddress}</code>
               </div>
-            </>
-          ) : (
-            <>
-              <span className="dot down" />
-              <span>Backend unreachable</span>
             </>
           )}
         </div>

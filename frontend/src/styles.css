@@ -144,6 +144,16 @@ h1, h2, h3, h4 {
   background: var(--danger);
 }
 
+.dot.warn {
+  background: var(--warn);
+  box-shadow: 0 0 0 4px rgba(251, 191, 107, 0.16);
+}
+
+.conn-hint {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
 /* ---------- layout ---------- */
 
 main {
