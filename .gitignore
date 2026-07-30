@@ -8,3 +8,6 @@ backend/node_modules
 
 # Strategy doc — keep out of the public repo
 prd.pdf
+
+.vercel
+.env*
