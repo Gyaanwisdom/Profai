@@ -13,7 +13,7 @@ import {
   type Policy
 } from './insights.js';
 import { LANGUAGES, processVoiceNote, type SpokenLanguage } from './voice.js';
-import { issueToken, resolveIdentity } from './account.js';
+import { issueToken, normalisePhone, resolveIdentity } from './account.js';
 
 const router = Router();
 
@@ -86,14 +86,26 @@ router.post(
 
     // BMONI requires a unique email per user; derive one when none is given so
     // an owner is never blocked by not having an email address.
+    const phone = normalisePhone(phoneNumber);
+
+    // BMONI accepts any E.164-shaped string, so "+123" would create a real but
+    // unusable account — test funding is matched against this number.
+    if (phone.replace(/\D/g, '').length < 10) {
+      throw new BmoniError(
+        'That phone number looks too short. Use the number you can be reached on, e.g. 08012345678.',
+        400,
+        '/account',
+        null
+      );
+    }
     const resolvedEmail =
-      email?.trim() || `pilotai.${phoneNumber.replace(/\D/g, '')}.${Date.now()}@example.com`;
+      email?.trim() || `pilotai.${phone.replace(/\D/g, '')}.${Date.now()}@example.com`;
 
     // The documented order matters — calls fail out of sequence.
     const user = await bmoni.createUser({
       firstName: firstName.trim(),
       email: resolvedEmail,
-      phoneNumber: phoneNumber.trim()
+      phoneNumber: phone
     });
 
     const wallet = await bmoni.createSmartWallet(user.bmoniUserId, 'CNGN');
@@ -124,7 +136,8 @@ router.post(
       // Signed server-side; the client replays it and cannot forge another.
       accountToken: issueToken(identity),
       railStarted,
-      fundingNote: `Ask BMONI staff to credit test funds against ${phoneNumber.trim()}.`
+      phoneNumber: phone,
+      fundingNote: `Ask BMONI staff to credit test funds against ${phone}.`
     };
   })
 );
@@ -439,8 +452,19 @@ router.post('/webhook', (req: Request, res: Response) => {
 router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (error instanceof BmoniError) {
     console.error(`BMONI error ${error.status} on ${error.path}:`, error.body);
+
+    // BMONI returns { errors: [{ message }] } or { message }. Showing "failed
+    // with 400" tells the owner nothing they can act on; the field-level text
+    // does.
+    const body = error.body as
+      | { errors?: Array<{ message?: string }>; message?: string | string[] }
+      | null;
+    const detail =
+      body?.errors?.map((e) => e.message).filter(Boolean).join('; ') ||
+      (Array.isArray(body?.message) ? body?.message.join('; ') : body?.message);
+
     return res.status(error.status === 400 ? 400 : 502).json({
-      error: error.message,
+      error: detail || error.message,
       status: error.status,
       path: error.path,
       details: error.body

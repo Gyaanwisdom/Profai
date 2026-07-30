@@ -313,7 +313,7 @@ function App() {
                 onChange={(e) => setSignupName(e.target.value)}
               />
               <input
-                placeholder="Phone e.g. +2348012345678"
+                placeholder="Phone e.g. 08012345678"
                 value={signupPhone}
                 onChange={(e) => setSignupPhone(e.target.value)}
               />

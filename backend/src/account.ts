@@ -14,6 +14,30 @@ import type { Request } from 'express';
 // the server. That keeps the API stateless — a requirement for running as a
 // serverless function — while still authenticating the caller.
 
+// BMONI validates against /^\+[1-9]\d{1,14}$/ — strict E.164. Nigerians write
+// their number as 0814 746 8266, so demanding "+234…" would fail almost every
+// real user on their first attempt. Normalise instead of rejecting.
+export const normalisePhone = (input: string): string => {
+  const trimmed = input.trim();
+  const digits = trimmed.replace(/\D/g, '');
+
+  // Already international and well-formed.
+  if (trimmed.startsWith('+')) return `+${digits}`;
+
+  // 08012345678 → +2348012345678 (the common local form)
+  if (digits.length === 11 && digits.startsWith('0')) return `+234${digits.slice(1)}`;
+
+  // 2348012345678 → +2348012345678 (pasted without the plus)
+  if (digits.length === 13 && digits.startsWith('234')) return `+${digits}`;
+
+  // 8012345678 → +2348012345678 (leading zero dropped)
+  if (digits.length === 10 && !digits.startsWith('0')) return `+234${digits}`;
+
+  // Anything else is passed through for BMONI to judge, so an unexpected but
+  // valid international number is not mangled by a guess.
+  return digits ? `+${digits}` : trimmed;
+};
+
 export type Identity = {
   bmoniUserId: string;
   smartWalletId: string;
