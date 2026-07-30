@@ -5,6 +5,13 @@ import { BmoniError } from './bmoni.js';
 import * as ai from './ai.js';
 import { buildForecast, simulate } from './forecast.js';
 import { buildLedger, manualNet, normaliseEntries } from './ledger.js';
+import {
+  detectRiskSignals,
+  evaluatePolicies,
+  savingsGoal,
+  supplierIntelligence,
+  type Policy
+} from './insights.js';
 import { getSession, requireUserId, requireWalletId, updateSession } from './store.js';
 
 const router = Router();
@@ -185,7 +192,20 @@ router.post(
   '/forecast',
   handle(async (req) => {
     const { forecast, walletBalance, entries } = await loadForecast(req.body);
-    return { ...forecast, walletBalance, entries, source: 'live' };
+    const body = (req.body ?? {}) as { policy?: Policy; savingsTarget?: number };
+
+    const suppliers = supplierIntelligence(entries, forecast);
+
+    return {
+      ...forecast,
+      walletBalance,
+      entries,
+      source: 'live',
+      riskSignals: detectRiskSignals(entries),
+      suppliers,
+      policyBreaches: body.policy ? evaluatePolicies(entries, body.policy, suppliers) : [],
+      savings: body.savingsTarget ? savingsGoal(forecast, Number(body.savingsTarget)) : null
+    };
   })
 );
 

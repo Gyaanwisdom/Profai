@@ -584,6 +584,217 @@ main {
   margin-bottom: 0.8rem;
 }
 
+/* ---------- health components ---------- */
+
+.components {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.comp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.comp-name {
+  font-size: 0.88rem;
+}
+
+.comp-score {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  margin: 0.35rem 0 0.3rem;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+.bar-fill.good { background: var(--accent); }
+.bar-fill.mid  { background: var(--warn); }
+.bar-fill.bad  { background: var(--danger); }
+
+.components p {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+/* ---------- risk signals ---------- */
+
+.signals,
+.suppliers,
+.breaches {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.signals li {
+  padding: 0.8rem 0.95rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--muted);
+}
+
+.signals li.high   { border-left-color: var(--danger); }
+.signals li.medium { border-left-color: var(--warn); }
+.signals li.low    { border-left-color: var(--muted); }
+
+.sig-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.sig-conf {
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sig-detail {
+  margin: 0.3rem 0 0.25rem;
+  font-size: 0.85rem;
+}
+
+.sig-action {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+
+/* ---------- suppliers ---------- */
+
+.suppliers li {
+  padding: 0.8rem 0.95rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.sup-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.sup-head .ok { color: var(--accent); font-size: 0.72rem; }
+.warn-text { color: var(--warn); font-size: 0.72rem; }
+
+.suppliers p {
+  margin: 0.3rem 0 0.3rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.sup-share {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+/* ---------- guardrails & goal ---------- */
+
+.rules {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin: 0.9rem 0;
+}
+
+.rules label,
+.goal-input {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.rules span,
+.goal-input span {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.rules input,
+.goal-input input {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.55rem 0.7rem;
+  width: 100%;
+}
+
+.breaches li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--warn);
+}
+
+.breaches li.high { border-left-color: var(--danger); }
+
+.breaches strong { font-size: 0.85rem; }
+.breaches span { font-size: 0.8rem; color: var(--muted); }
+
+.ok-note {
+  margin: 0.9rem 0 0;
+  color: var(--accent);
+  font-size: 0.85rem;
+}
+
+.goal-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  margin: 1rem 0 0.5rem;
+}
+
+.goal-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.goal-fill.good { background: var(--accent); }
+.goal-fill.mid  { background: var(--warn); }
+
+.goal-nums {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
+}
+
+.goal-nums b { color: var(--text); }
+
 /* ---------- ledger ---------- */
 
 .entry-form {

@@ -63,6 +63,68 @@ export type Backtest = {
   detail: string;
 };
 
+export type HealthComponent = {
+  name: string;
+  score: number;
+  weight: number;
+  detail: string;
+};
+
+export type Outlook = {
+  period: 'week' | 'month';
+  days: number;
+  projectedBalance: number;
+  low: number;
+  high: number;
+  netChange: number;
+  detail: string;
+};
+
+export type RiskSignal = {
+  kind: 'duplicate' | 'velocity' | 'new-payee' | 'concentration';
+  severity: 'high' | 'medium' | 'low';
+  confidence: number;
+  title: string;
+  detail: string;
+  suggestedAction: string;
+  entryIds: string[];
+};
+
+export type SupplierInsight = {
+  name: string;
+  payments: number;
+  totalPaid: number;
+  averagePayment: number;
+  averageGapDays: number | null;
+  nextDueInDays: number | null;
+  shareOfSpend: number;
+  affordable: boolean;
+  detail: string;
+};
+
+export type Policy = {
+  maxSingleExpense?: number;
+  maxPersonalShare?: number;
+  supplierOverdueDays?: number;
+};
+
+export type PolicyBreach = {
+  rule: string;
+  severity: 'high' | 'medium';
+  detail: string;
+  entryIds: string[];
+};
+
+export type SavingsGoal = {
+  target: number;
+  current: number;
+  progress: number;
+  onTrack: boolean;
+  requiredDailySaving: number;
+  projectedDaysToTarget: number | null;
+  detail: string;
+};
+
 export type Forecast = {
   currentBalance: number;
   walletBalance: number;
@@ -80,6 +142,12 @@ export type Forecast = {
   backtest: Backtest;
   anomalies: Anomaly[];
   healthScore: number;
+  healthComponents: HealthComponent[];
+  outlook: Outlook[];
+  riskSignals: RiskSignal[];
+  suppliers: SupplierInsight[];
+  policyBreaches: PolicyBreach[];
+  savings: SavingsGoal | null;
   basis: string[];
 };
 
@@ -160,12 +228,44 @@ const request = async <T>(path: string, options: RequestInit = {}): Promise<T> =
 export const getStatus = () => request<Status>('/api/status');
 export const getBalance = () => request<Balance>('/api/balance');
 
-// The backend is stateless, so the owner's records travel with each request.
-export const getForecast = (entries: LedgerEntry[]) =>
+// The backend is stateless, so the owner's records — and their guardrail
+// settings — travel with each request.
+export const getForecast = (entries: LedgerEntry[], policy?: Policy, savingsTarget?: number) =>
   request<Forecast & { entries: LedgerEntry[] }>('/api/forecast', {
     method: 'POST',
-    body: JSON.stringify({ entries })
+    body: JSON.stringify({ entries, policy, savingsTarget })
   });
+
+/* ---------------------------------------------------------------- */
+/* Guardrail settings — stored beside the ledger, in the browser     */
+/* ---------------------------------------------------------------- */
+
+const SETTINGS_KEY = 'pilotai.settings.v1';
+
+export type Settings = { policy: Policy; savingsTarget: number };
+
+export const DEFAULT_SETTINGS: Settings = {
+  policy: { maxSingleExpense: 5000, maxPersonalShare: 0.2, supplierOverdueDays: 3 },
+  savingsTarget: 20000
+};
+
+export const loadSettings = (): Settings => {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    return raw ? { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Settings) } : DEFAULT_SETTINGS;
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+};
+
+export const saveSettings = (settings: Settings): Settings => {
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Private-mode browsers refuse writes; keep the in-session copy.
+  }
+  return settings;
+};
 
 export const getBrief = (entries: LedgerEntry[]) =>
   request<BriefResponse>('/api/brief', { method: 'POST', body: JSON.stringify({ entries }) });

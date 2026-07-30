@@ -54,15 +54,16 @@ function App() {
   // Manual records live in localStorage; the merged view (manual + BMONI
   // wallet activity) comes back from the forecast call.
   const [manual, setManual] = useState<api.LedgerEntry[]>(() => api.loadLedger());
+  const [settings, setSettings] = useState<api.Settings>(() => api.loadSettings());
 
-  const load = useCallback(async (entries: api.LedgerEntry[]) => {
+  const load = useCallback(async (entries: api.LedgerEntry[], config: api.Settings) => {
     setBalance((s) => ({ ...s, loading: true }));
     setForecast((s) => ({ ...s, loading: true }));
 
     const [s, b, f] = await Promise.allSettled([
       api.getStatus(),
       api.getBalance(),
-      api.getForecast(entries)
+      api.getForecast(entries, config.policy, config.savingsTarget)
     ]);
 
     if (s.status === 'fulfilled') setStatus(s.value);
@@ -83,7 +84,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    void load(api.loadLedger());
+    void load(api.loadLedger(), api.loadSettings());
     api.getBanks().then(setBanks).catch(() => setBanks([]));
   }, [load]);
 
@@ -106,14 +107,21 @@ function App() {
     setManual(next);
     setEntryDesc('');
     setEntryAmount('');
-    await load(next);
+    await load(next, settings);
     setEntrySaving(false);
   };
 
   const removeEntry = async (id: string) => {
     const next = api.deleteEntry(id);
     setManual(next);
-    await load(next);
+    await load(next, settings);
+  };
+
+  // Persist immediately so the setting survives a refresh, then refetch — the
+  // guardrails are evaluated server-side against the same records.
+  const updateSettings = (next: api.Settings) => {
+    setSettings(api.saveSettings(next));
+    void load(manual, next);
   };
 
   const runScenario = async (event: React.FormEvent) => {
@@ -134,7 +142,7 @@ function App() {
     setSeeding(true);
     const next = api.seedSampleWeek();
     setManual(next);
-    await load(next);
+    await load(next, settings);
     setSeeding(false);
   };
 
@@ -143,7 +151,7 @@ function App() {
     setManual(next);
     setBrief(idle());
     setAnswer(idle());
-    await load(next);
+    await load(next, settings);
   };
 
   const submitQuestion = async (event: React.FormEvent) => {
@@ -194,7 +202,7 @@ function App() {
         amount: payAmount
       });
       setPayout({ data: result, error: null, loading: false });
-      await load(manual);
+      await load(manual, settings);
     } catch (error) {
       setPayout({ data: null, error: describeError(error), loading: false });
     }
@@ -469,6 +477,167 @@ function App() {
                 </div>
               </div>
             )}
+          </section>
+        )}
+
+        {/* ---------------- Health breakdown ---------------- */}
+        {f && hasHistory && f.healthComponents.length > 0 && (
+          <section className="card">
+            <div className="section-head">
+              <div>
+                <p className="label">Financial health</p>
+                <h2>{f.healthScore}/100</h2>
+              </div>
+              <span className="chip">{CONFIDENCE_COPY[f.confidence]}</span>
+            </div>
+            <p className="empty">
+              A single score you can&apos;t act on is useless. Here is what makes it up — the lowest bars are
+              where the score actually moves.
+            </p>
+            <ul className="components">
+              {[...f.healthComponents]
+                .sort((a, b) => a.score - b.score)
+                .map((c) => (
+                  <li key={c.name}>
+                    <div className="comp-head">
+                      <span className="comp-name">{c.name}</span>
+                      <span className="comp-score">{c.score}</span>
+                    </div>
+                    <div className="bar">
+                      <div
+                        className={`bar-fill ${c.score >= 70 ? 'good' : c.score >= 40 ? 'mid' : 'bad'}`}
+                        style={{ width: `${Math.max(2, c.score)}%` }}
+                      />
+                    </div>
+                    <p>{c.detail}</p>
+                  </li>
+                ))}
+            </ul>
+          </section>
+        )}
+
+        {/* ---------------- Risk signals ---------------- */}
+        {f && f.riskSignals.length > 0 && (
+          <section className="card">
+            <p className="label">Fraud &amp; error watch</p>
+            <h2>Things worth a second look</h2>
+            <ul className="signals">
+              {f.riskSignals.map((s, i) => (
+                <li key={`${s.kind}-${i}`} className={s.severity}>
+                  <div className="sig-head">
+                    <strong>{s.title}</strong>
+                    <span className="sig-conf">{Math.round(s.confidence * 100)}% confidence</span>
+                  </div>
+                  <p className="sig-detail">{s.detail}</p>
+                  <p className="sig-action">{s.suggestedAction}</p>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* ---------------- Suppliers ---------------- */}
+        {f && f.suppliers.length > 0 && (
+          <section className="card">
+            <p className="label">Suppliers</p>
+            <h2>Who you pay, and when it&apos;s due</h2>
+            <ul className="suppliers">
+              {f.suppliers.map((s) => (
+                <li key={s.name}>
+                  <div className="sup-head">
+                    <strong>{s.name}</strong>
+                    <span className={s.affordable ? 'ok' : 'warn-text'}>
+                      {s.affordable ? 'within safe-to-spend' : 'above safe-to-spend'}
+                    </span>
+                  </div>
+                  <p>{s.detail}</p>
+                  <span className="sup-share">{Math.round(s.shareOfSpend * 100)}% of all money out</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* ---------------- Guardrails & savings ---------------- */}
+        {f && hasHistory && (
+          <section className="two-col">
+            <article className="card">
+              <p className="label">Guardrails</p>
+              <h3>Your spending rules</h3>
+              <div className="rules">
+                <label>
+                  <span>Flag single expenses over (₦)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={settings.policy.maxSingleExpense ?? ''}
+                    onChange={(e) => updateSettings({
+                      ...settings,
+                      policy: { ...settings.policy, maxSingleExpense: Number(e.target.value) }
+                    })}
+                  />
+                </label>
+                <label>
+                  <span>Personal withdrawal cap (% of takings)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={Math.round((settings.policy.maxPersonalShare ?? 0) * 100)}
+                    onChange={(e) => updateSettings({
+                      ...settings,
+                      policy: { ...settings.policy, maxPersonalShare: Number(e.target.value) / 100 }
+                    })}
+                  />
+                </label>
+              </div>
+
+              {f.policyBreaches.length === 0 ? (
+                <p className="ok-note">✓ Nothing is breaking your rules right now.</p>
+              ) : (
+                <ul className="breaches">
+                  {f.policyBreaches.map((b) => (
+                    <li key={b.rule} className={b.severity}>
+                      <strong>{b.rule}</strong>
+                      <span>{b.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="note">Rules warn and recommend — they never block a payment on their own.</p>
+            </article>
+
+            <article className="card">
+              <p className="label">Savings goal</p>
+              <h3>Emergency fund</h3>
+              <label className="goal-input">
+                <span>Target (₦)</span>
+                <input
+                  type="number"
+                  min="0"
+                  value={settings.savingsTarget}
+                  onChange={(e) => updateSettings({ ...settings, savingsTarget: Number(e.target.value) })}
+                />
+              </label>
+
+              {f.savings && (
+                <>
+                  <div className="goal-bar">
+                    <div
+                      className={`goal-fill ${f.savings.onTrack ? 'good' : 'mid'}`}
+                      style={{ width: `${Math.round(f.savings.progress * 100)}%` }}
+                    />
+                  </div>
+                  <div className="goal-nums">
+                    <span>
+                      <b>{naira(f.savings.current)}</b> of {naira(f.savings.target)}
+                    </span>
+                    <span>{Math.round(f.savings.progress * 100)}%</span>
+                  </div>
+                  <p className="note">{f.savings.detail}</p>
+                </>
+              )}
+            </article>
           </section>
         )}
 

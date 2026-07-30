@@ -53,6 +53,26 @@ export type Backtest = {
   detail: string;
 };
 
+// A single 0-100 number is unarguable and therefore useless — the owner cannot
+// act on it. Breaking it into scored components turns the score into a to-do
+// list, and shows which lever actually moves it.
+export type HealthComponent = {
+  name: string;
+  score: number; // 0-100 for this component
+  weight: number;
+  detail: string;
+};
+
+export type Outlook = {
+  period: 'week' | 'month';
+  days: number;
+  projectedBalance: number;
+  low: number;
+  high: number;
+  netChange: number;
+  detail: string;
+};
+
 export type Forecast = {
   currentBalance: number;
   observedDays: number;
@@ -69,6 +89,8 @@ export type Forecast = {
   backtest: Backtest;
   anomalies: Anomaly[];
   healthScore: number;
+  healthComponents: HealthComponent[];
+  outlook: Outlook[];
   basis: string[];
 };
 
@@ -368,6 +390,23 @@ export const buildForecast = (entries: LedgerEntry[], currentBalance: number, ho
     basis.push('Fewer than 4 days of history, so this is directional only.');
   }
 
+  const healthComponents = scoreComponents({
+    entries,
+    flows,
+    daysToShortage,
+    anomalies,
+    confidence,
+    currentBalance
+  });
+
+  // Weighted mean of the components, so the headline number and the breakdown
+  // can never disagree with each other.
+  const totalWeight = healthComponents.reduce((s, c) => s + c.weight, 0) || 1;
+  const healthScore =
+    confidence === 'none'
+      ? 0
+      : Math.round(healthComponents.reduce((s, c) => s + c.score * c.weight, 0) / totalWeight);
+
   return {
     currentBalance,
     observedDays,
@@ -383,9 +422,140 @@ export const buildForecast = (entries: LedgerEntry[], currentBalance: number, ho
     weekdayProfile: profile,
     backtest,
     anomalies,
-    healthScore: scoreHealth({ netDailyBurn, daysToShortage, anomalies, confidence }),
+    healthScore,
+    healthComponents,
+    outlook: buildOutlook(currentBalance, projected),
     basis
   };
+};
+
+// Week and month views of the same projection, so the owner can look past
+// tomorrow without doing the arithmetic. The 14-day horizon does not reach a
+// full month, so the monthly figure extrapolates the daily rate and says so.
+const buildOutlook = (currentBalance: number, projected: ProjectedDay[]): Outlook[] => {
+  if (!projected.length) return [];
+
+  const at = (days: number) => projected[Math.min(days, projected.length) - 1];
+  const week = at(7);
+
+  const perDay = (week.balance - currentBalance) / 7;
+  const monthBalance = Math.round(currentBalance + perDay * 30);
+  const monthSpread = (week.high - week.low) * Math.sqrt(30 / 7);
+
+  const money = (v: number) => `₦${Math.round(v).toLocaleString()}`;
+
+  return [
+    {
+      period: 'week',
+      days: 7,
+      projectedBalance: week.balance,
+      low: week.low,
+      high: week.high,
+      netChange: Math.round(week.balance - currentBalance),
+      detail: `In a week, about ${money(week.balance)} (range ${money(week.low)}–${money(week.high)}).`
+    },
+    {
+      period: 'month',
+      days: 30,
+      projectedBalance: monthBalance,
+      low: Math.round(monthBalance - monthSpread / 2),
+      high: Math.round(monthBalance + monthSpread / 2),
+      netChange: Math.round(monthBalance - currentBalance),
+      detail: `In a month, about ${money(monthBalance)} if the current daily rate holds — a longer reach, so treat it as direction rather than a figure.`
+    }
+  ];
+};
+
+// Six components, each scored 0-100 and weighted. Anything the data cannot
+// support (debt, for instance, which the ledger does not record) is left out
+// rather than scored from nothing.
+const scoreComponents = (input: {
+  entries: LedgerEntry[];
+  flows: DailyFlow[];
+  daysToShortage: number | null;
+  anomalies: Anomaly[];
+  confidence: Forecast['confidence'];
+  currentBalance: number;
+}): HealthComponent[] => {
+  const { entries, flows, daysToShortage, anomalies, confidence, currentBalance } = input;
+
+  const totalIn = entries.filter((e) => e.direction === 'in').reduce((s, e) => s + e.amount, 0);
+  const totalOut = entries.filter((e) => e.direction === 'out').reduce((s, e) => s + e.amount, 0);
+
+  // 1. Runway — can this business survive a bad stretch?
+  const runwayScore =
+    daysToShortage === null ? 100 : daysToShortage >= 30 ? 90 : daysToShortage >= 14 ? 70 : daysToShortage >= 7 ? 45 : 15;
+
+  // 2. Profitability — does money in exceed money out?
+  const margin = totalIn > 0 ? (totalIn - totalOut) / totalIn : 0;
+  const profitScore = Math.max(0, Math.min(100, Math.round(50 + margin * 200)));
+
+  // 3. Spending discipline — how many leakage flags are live?
+  const disciplineScore = Math.max(0, 100 - anomalies.length * 25);
+
+  // 4. Revenue consistency — steady takings beat spiky ones of the same size.
+  const inflows = flows.map((f) => f.inflow);
+  const meanIn = inflows.reduce((s, v) => s + v, 0) / (inflows.length || 1);
+  const spread = stdDev(inflows);
+  const consistencyScore =
+    meanIn <= 0 ? 0 : Math.max(0, Math.min(100, Math.round(100 - (spread / meanIn) * 60)));
+
+  // 5. Reserve — how many days of outgoings does the balance cover?
+  const dailyOut = totalOut / (flows.length || 1);
+  const daysCovered = dailyOut > 0 ? currentBalance / dailyOut : 60;
+  const reserveScore = Math.max(0, Math.min(100, Math.round((daysCovered / 30) * 100)));
+
+  // 6. Data quality — a score built on three days should not look confident.
+  const dataScore = confidence === 'high' ? 100 : confidence === 'medium' ? 70 : confidence === 'low' ? 35 : 0;
+
+  const money = (v: number) => `₦${Math.round(v).toLocaleString()}`;
+
+  return [
+    {
+      name: 'Runway',
+      score: runwayScore,
+      weight: 3,
+      detail:
+        daysToShortage === null
+          ? 'Taking in more than you spend, so there is no projected shortage.'
+          : `About ${daysToShortage} days of cash at the current burn.`
+    },
+    {
+      name: 'Profitability',
+      score: profitScore,
+      weight: 3,
+      detail: `${Math.round(margin * 100)}% of takings is left after costs (${money(totalIn)} in, ${money(totalOut)} out).`
+    },
+    {
+      name: 'Spending discipline',
+      score: disciplineScore,
+      weight: 2,
+      detail: anomalies.length
+        ? `${anomalies.length} category running above its usual rate.`
+        : 'No category is running above its usual rate.'
+    },
+    {
+      name: 'Revenue consistency',
+      score: consistencyScore,
+      weight: 2,
+      detail:
+        meanIn <= 0
+          ? 'No takings recorded yet.'
+          : `Daily takings swing about ${money(spread)} around an average of ${money(meanIn)}.`
+    },
+    {
+      name: 'Cash reserve',
+      score: reserveScore,
+      weight: 2,
+      detail: `Balance covers about ${Math.round(daysCovered)} days of typical outgoings.`
+    },
+    {
+      name: 'Data quality',
+      score: dataScore,
+      weight: 1,
+      detail: `${flows.length} day${flows.length === 1 ? '' : 's'} of history — ${confidence} confidence.`
+    }
+  ];
 };
 
 /* ------------------------------------------------------------------ */
@@ -456,35 +626,3 @@ export const simulate = (
   };
 };
 
-// 0-100 composite. Runway dominates, anomalies and thin data pull it down.
-const scoreHealth = (input: {
-  netDailyBurn: number;
-  daysToShortage: number | null;
-  anomalies: Anomaly[];
-  confidence: Forecast['confidence'];
-}): number => {
-  if (input.confidence === 'none') {
-    return 0;
-  }
-
-  let score = 50;
-
-  if (input.daysToShortage === null) {
-    score += 35; // cash-positive
-  } else if (input.daysToShortage >= 30) {
-    score += 30;
-  } else if (input.daysToShortage >= 14) {
-    score += 18;
-  } else if (input.daysToShortage >= 7) {
-    score += 5;
-  } else {
-    score -= 20;
-  }
-
-  score -= Math.min(20, input.anomalies.length * 8);
-
-  if (input.confidence === 'low') score -= 10;
-  if (input.confidence === 'medium') score -= 4;
-
-  return Math.max(0, Math.min(100, Math.round(score)));
-};

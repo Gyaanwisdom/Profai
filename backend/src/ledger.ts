@@ -31,12 +31,16 @@ export type LedgerEntry = {
   origin: 'manual' | 'bmoni';
 };
 
+// Ordered by specificity — the first match wins, so narrower patterns sit above
+// broader ones. Written against how Nigerian traders actually label things:
+// "supplies" and "supply" are as common as "supplier", and a trader writes
+// "market" or "goods" far more often than "inventory".
 const CATEGORY_HINTS: Array<[Category, RegExp]> = [
-  ['supplier', /supplier|stock|restock|wholesale|goods|inventory/i],
-  ['transport', /transport|fuel|petrol|bike|okada|delivery|logistics/i],
-  ['personal', /personal|withdraw|myself|family|school fees/i],
-  ['rent', /rent|shop fee|levy|electricity|nepa|utility/i],
-  ['sale', /sale|sold|customer|pos|payment received/i]
+  ['supplier', /suppl(y|ies|ier)|stock|restock|wholesale|goods|inventory|market run|purchase/i],
+  ['transport', /transport|fuel|petrol|diesel|bike|okada|keke|bus|delivery|logistics|fare/i],
+  ['personal', /personal|withdraw|myself|family|school fees|upkeep|chop/i],
+  ['rent', /rent|shop fee|levy|electricity|nepa|utility|light bill|water/i],
+  ['sale', /sale|sold|customer|pos|payment received|takings|income/i]
 ];
 
 export const categorise = (description: string): Category => {
