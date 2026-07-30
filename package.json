@@ -1,6 +1,8 @@
 {
-  "name": "bmoni-hackathon-demo",
+  "name": "pilotai",
   "private": true,
+  "// type": "Required: api/ has no package.json of its own, so it inherits this one. Without it Vercel compiles api/index.ts to CommonJS, which cannot require() the ESM backend and fails at runtime with ERR_REQUIRE_ESM.",
+  "type": "module",
   "workspaces": [
     "frontend",
     "backend"
