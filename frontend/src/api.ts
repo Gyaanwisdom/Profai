@@ -1,45 +1,216 @@
-export type BalanceResponse = {
+// Client for the PilotAI backend. Every call hits the live BMONI sandbox or the
+// forecasting/AI layer — there are no sample-data fallbacks here on purpose. If
+// a call fails the UI must show that it failed, not quietly render fiction.
+
+export type Status = {
+  status: string;
+  bmoniConfigured: boolean;
+  signerConfigured: boolean;
+  aiConfigured: boolean;
+  session: {
+    bmoniUserId?: string;
+    smartWalletId?: string;
+    smartWalletAddress?: string;
+  };
+};
+
+export type Balance = {
   currency: string;
   amount: number;
   available: number;
+  source: 'live';
 };
 
-export type Transaction = {
+export type Category = 'sale' | 'supplier' | 'transport' | 'personal' | 'rent' | 'other';
+
+export type LedgerEntry = {
   id: string;
   date: string;
   description: string;
   amount: number;
-  type: 'credit' | 'debit';
+  direction: 'in' | 'out';
+  category: Category;
+  origin: 'manual' | 'bmoni';
 };
 
-export type PaymentResponse = {
-  paymentId: string;
+export type Anomaly = {
+  category: Category;
+  recent: number;
+  baseline: number;
+  multiple: number;
+  detail: string;
+};
+
+export type Forecast = {
+  currentBalance: number;
+  walletBalance: number;
+  observedDays: number;
+  confidence: 'none' | 'low' | 'medium' | 'high';
+  avgDailyInflow: number;
+  avgDailyOutflow: number;
+  netDailyBurn: number;
+  daysToShortage: number | null;
+  safeToSpendToday: number;
+  projected: Array<{ date: string; balance: number }>;
+  anomalies: Anomaly[];
+  healthScore: number;
+  basis: string[];
+};
+
+export type Brief = {
+  headline: string;
+  situation: string;
+  actions: string[];
+  watchOut: string | null;
+  confidenceNote: string;
+};
+
+export type BriefResponse = {
+  brief: Brief;
+  forecast: Forecast;
+  generatedInMs: number;
+};
+
+// Shape as returned by the BMONI sandbox — not { name, code }.
+export type Bank = { bankName: string; bankCode: string };
+
+export type VerifiedAccount = {
+  accountNumber: string;
+  accountHolderName: string;
+  bankCode: string;
+};
+
+export type PayoutResult = {
+  proposalId: string;
   status: string;
-  message: string;
+  recipient: VerifiedAccount;
+  signed: Record<string, unknown>;
 };
 
 const apiBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$|\s+$/g, '') ?? '';
 
-const request = async <T>(path: string, options: RequestInit = {}) => {
-  const resolvedPath = path.startsWith('/') ? path : `/${path}`;
-  const url = `${apiBase}${resolvedPath}`;
-  const res = await fetch(url, {
+// Surfaces the backend's error body, which carries the real BMONI status code
+// and message — vital when diagnosing a sandbox failure in front of judges.
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+const request = async <T>(path: string, options: RequestInit = {}): Promise<T> => {
+  const res = await fetch(`${apiBase}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...options
   });
-  if (!res.ok) {
-    throw new Error(`API request failed: ${res.status}`);
+
+  const text = await res.text();
+  let body: unknown = text;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    // Leave as text so the message is still readable.
   }
-  return (await res.json()) as T;
+
+  if (!res.ok) {
+    const asRecord = body as { error?: string; details?: unknown } | null;
+    throw new ApiError(asRecord?.error ?? `Request failed (${res.status})`, res.status, asRecord?.details);
+  }
+
+  return body as T;
 };
 
-export const linkWallet = () => request<{ loginUrl: string }>('/api/link-wallet');
-export const getBalance = () => request<BalanceResponse>('/api/balance');
-export const getTransactions = () => request<Transaction[]>('/api/transactions');
-export const initiatePayment = (payload: { recipient: string; amount: number }) =>
-  request<PaymentResponse>('/api/initiate-payment', {
+export const getStatus = () => request<Status>('/api/status');
+export const getBalance = () => request<Balance>('/api/balance');
+
+// The backend is stateless, so the owner's records travel with each request.
+export const getForecast = (entries: LedgerEntry[]) =>
+  request<Forecast & { entries: LedgerEntry[] }>('/api/forecast', {
     method: 'POST',
-    body: JSON.stringify(payload)
+    body: JSON.stringify({ entries })
   });
-export const getPaymentStatus = (paymentId: string) =>
-  request<PaymentResponse>(`/api/payment-status/${paymentId}`);
+
+export const getBrief = (entries: LedgerEntry[]) =>
+  request<BriefResponse>('/api/brief', { method: 'POST', body: JSON.stringify({ entries }) });
+
+export const ask = (question: string, entries: LedgerEntry[]) =>
+  request<{ answer: string }>('/api/ask', {
+    method: 'POST',
+    body: JSON.stringify({ question, entries })
+  });
+
+/* ---------------------------------------------------------------- */
+/* Local ledger                                                      */
+/*                                                                   */
+/* Records live in the browser so the API can stay stateless. That is */
+/* a demo-scale choice: the PRD calls for Postgres/Supabase, and this */
+/* deliberately trades durability and multi-device sync for the       */
+/* ability to run the whole product as one serverless deployment.     */
+/* ---------------------------------------------------------------- */
+
+const LEDGER_KEY = 'pilotai.ledger.v1';
+
+export const loadLedger = (): LedgerEntry[] => {
+  try {
+    const raw = window.localStorage.getItem(LEDGER_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as LedgerEntry[]) : [];
+  } catch {
+    // Corrupt or unavailable storage must not take the whole app down.
+    return [];
+  }
+};
+
+const saveLedger = (entries: LedgerEntry[]): LedgerEntry[] => {
+  try {
+    window.localStorage.setItem(LEDGER_KEY, JSON.stringify(entries));
+  } catch {
+    // Private-mode browsers can refuse writes; keep the in-session copy.
+  }
+  return entries;
+};
+
+export const addEntry = (input: {
+  description: string;
+  amount: number;
+  direction: 'in' | 'out';
+  date?: string;
+}): LedgerEntry[] => {
+  const entry: LedgerEntry = {
+    id: crypto.randomUUID(),
+    date: input.date ?? new Date().toISOString(),
+    description: input.description,
+    amount: Math.abs(input.amount),
+    direction: input.direction,
+    category: 'other', // the backend re-derives this from the description
+    origin: 'manual'
+  };
+
+  return saveLedger([...loadLedger(), entry]);
+};
+
+export const deleteEntry = (id: string): LedgerEntry[] =>
+  saveLedger(loadLedger().filter((entry) => entry.id !== id));
+
+export const getBanks = () => request<Bank[]>('/api/banks');
+
+export const verifyAccount = (payload: { accountNumber: string; bankCode: string }) =>
+  request<VerifiedAccount>('/api/payout/verify', { method: 'POST', body: JSON.stringify(payload) });
+
+// `confirmed` is required by the backend. AI advice is never enough on its own —
+// a payout only happens because the owner explicitly pressed confirm.
+export const sendPayout = (payload: {
+  accountNumber: string;
+  bankCode: string;
+  bankName: string;
+  amount: string;
+}) =>
+  request<PayoutResult>('/api/payout', {
+    method: 'POST',
+    body: JSON.stringify({ ...payload, confirmed: true })
+  });
+
+export const getPayoutStatus = (proposalId: string) =>
+  request<Record<string, unknown>>(`/api/payout/${proposalId}`);
+
+export const naira = (value: number) => `₦${Math.round(value).toLocaleString('en-NG')}`;

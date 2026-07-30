@@ -6,12 +6,15 @@
   "scripts": {
     "dev": "tsx --enable-source-maps src/index.ts",
     "start": "node dist/index.js",
-    "build": "tsc"
+    "build": "tsc",
+    "generate:key": "tsx src/generate-key.ts",
+    "setup:sandbox": "tsx src/setup-sandbox.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "dotenv": "^16.2.0",
-    "express": "^4.19.1"
+    "express": "^4.19.1",
+    "viem": "^2.21.0"
   },
   "devDependencies": {
     "@types/express": "^4.17.19",

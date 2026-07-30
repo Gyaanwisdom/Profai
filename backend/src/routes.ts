@@ -1,8 +1,28 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { createHmac, timingSafeEqual } from 'crypto';
-import { confirmSandboxPayment, fetchBalance, fetchTransactions, getSandboxAuthLink, initiateSandboxPayment } from './bmoni.js';
+import * as bmoni from './bmoni.js';
+import { BmoniError } from './bmoni.js';
+import * as ai from './ai.js';
+import { buildForecast } from './forecast.js';
+import { buildLedger, manualNet, normaliseEntries } from './ledger.js';
+import { getSession, requireUserId, requireWalletId, updateSession } from './store.js';
 
 const router = Router();
+
+// Every handler talks to the live sandbox. Nothing falls back to sample data —
+// a failed call must look failed, otherwise the demo silently shows fiction.
+const handle =
+  (fn: (req: Request, res: Response) => Promise<unknown>) =>
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await fn(req, res);
+      if (!res.headersSent) {
+        res.json(result);
+      }
+    } catch (error) {
+      next(error);
+    }
+  };
 
 const verifyWebhookSignature = (req: Request, secret: string): boolean => {
   const signature = req.header('x-bmoni-signature');
@@ -21,40 +41,267 @@ const verifyWebhookSignature = (req: Request, secret: string): boolean => {
 };
 
 router.get('/status', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', message: 'Backend is running' });
+  res.json({
+    status: 'ok',
+    bmoniConfigured: bmoni.isConfigured(),
+    signerConfigured: Boolean(process.env.OWNER_PRIVATE_KEY?.trim()),
+    aiConfigured: ai.isAiConfigured(),
+    session: getSession()
+  });
 });
 
-router.get('/link-wallet', async (_req: Request, res: Response) => {
-  const result = await getSandboxAuthLink();
-  res.json(result);
-});
+/* ---------------------------------------------------------------- */
+/* Setup — run once, in this order, to provision the sandbox account */
+/* ---------------------------------------------------------------- */
 
-router.get('/balance', async (_req: Request, res: Response) => {
-  const result = await fetchBalance();
-  res.json(result);
-});
+router.post(
+  '/setup/user',
+  handle(async (req) => {
+    const { firstName, email, phoneNumber } = req.body as Record<string, string>;
+    if (!firstName || !email || !phoneNumber) {
+      throw new BmoniError('firstName, email and phoneNumber are required', 400, '/setup/user', null);
+    }
 
-router.get('/transactions', async (_req: Request, res: Response) => {
-  const result = await fetchTransactions();
-  res.json(result);
-});
+    // Use the phone number you can be reached on — BMONI staff credit test funds
+    // against the number supplied here.
+    const user = await bmoni.createUser({ firstName, email, phoneNumber });
+    updateSession({ bmoniUserId: user.bmoniUserId });
+    return user;
+  })
+);
 
-router.post('/initiate-payment', async (req: Request, res: Response) => {
-  const { recipient, amount } = req.body as { recipient?: string; amount?: number };
-  if (!recipient || !amount) {
-    return res.status(400).json({ error: 'recipient and amount are required' });
-  }
+router.post(
+  '/setup/wallet',
+  handle(async () => {
+    const wallet = await bmoni.createSmartWallet(requireUserId(), 'CNGN');
+    updateSession({ smartWalletId: wallet.id, smartWalletAddress: wallet.address });
+    return wallet;
+  })
+);
 
-  const result = await initiateSandboxPayment(recipient, amount);
-  return res.json(result);
-});
+router.get(
+  '/setup/onboarding-status',
+  handle(async () => bmoni.getOnboardingStatus(requireUserId()))
+);
 
-router.get('/payment-status/:paymentId', async (req: Request, res: Response) => {
-  const { paymentId } = req.params;
-  const result = await confirmSandboxPayment(paymentId);
-  res.json(result);
-});
+router.post(
+  '/setup/start-nigeria',
+  handle(async (req) => {
+    const session = getSession();
+    const {
+      bvn = '22222222222',
+      ngnWalletAddress = session.smartWalletAddress,
+      ngnWalletIndex = 0
+    } = req.body as { bvn?: string; ngnWalletAddress?: string; ngnWalletIndex?: number };
 
+    if (!ngnWalletAddress) {
+      throw new BmoniError('ngnWalletAddress is required (create the wallet first)', 400, '/setup/start-nigeria', null);
+    }
+
+    return bmoni.startNigeriaOnboarding(requireUserId(), { bvn, ngnWalletAddress, ngnWalletIndex });
+  })
+);
+
+/* ---------------------------------------------------------------- */
+/* Reads — normalised to the shapes the frontend already consumes    */
+/* ---------------------------------------------------------------- */
+
+router.get(
+  '/balance',
+  handle(async () => {
+    const balances = await bmoni.getBalances(requireUserId());
+
+    // Wallets are created as CNGN but the balance reports its currency as NGN.
+    const primary = balances.find((entry) => /^C?NGN$/i.test(entry.currency ?? '')) ?? balances[0];
+    const amount = Number(primary?.balance ?? 0);
+
+    return {
+      currency: primary?.currency ?? 'NGN',
+      amount,
+      available: amount,
+      source: 'live',
+      balances
+    };
+  })
+);
+
+router.get(
+  '/transactions',
+  handle(async () => {
+    const page = await bmoni.getTransactions(requireUserId(), requireWalletId());
+
+    return page.transactions.map((tx) => ({
+      id: tx.id,
+      date: tx.createdAt ?? '',
+      description: tx.description ?? tx.status ?? 'Wallet activity',
+      amount: Number(tx.amount ?? 0),
+      type: tx.direction === 'credit' ? 'credit' : 'debit'
+    }));
+  })
+);
+
+router.get(
+  '/wallets',
+  handle(async () => bmoni.listWallets(requireUserId()))
+);
+
+router.get(
+  '/deposit-account',
+  handle(async () => bmoni.getDepositAccount(requireUserId(), 'NGN'))
+);
+
+/* ---------------------------------------------------------------- */
+/* Intelligence — forecast, then the AI brief on top of it           */
+/*                                                                    */
+/* These are POSTs because the owner's records travel in the body.    */
+/* The browser owns the ledger, so the API stays a pure function of   */
+/* its input and can run on a serverless instance with no state.      */
+/* ---------------------------------------------------------------- */
+
+// Shared by every intelligence route: real balance + merged ledger + forecast.
+const loadForecast = async (body: unknown) => {
+  const userId = requireUserId();
+  const walletId = requireWalletId();
+  const manual = normaliseEntries((body as { entries?: unknown } | null)?.entries);
+
+  const [balances, entries] = await Promise.all([
+    bmoni.getBalances(userId),
+    buildLedger(userId, walletId, manual)
+  ]);
+
+  const primary = balances.find((entry) => /^C?NGN$/i.test(entry.currency ?? '')) ?? balances[0];
+  const walletBalance = Number(primary?.balance ?? 0);
+
+  // Manual entries represent money the wallet never saw (cash sales, cash
+  // expenses), so the position the owner actually has is wallet + manual net.
+  return {
+    entries,
+    forecast: buildForecast(entries, walletBalance + manualNet(manual)),
+    walletBalance
+  };
+};
+
+router.post(
+  '/forecast',
+  handle(async (req) => {
+    const { forecast, walletBalance, entries } = await loadForecast(req.body);
+    return { ...forecast, walletBalance, entries, source: 'live' };
+  })
+);
+
+router.post(
+  '/brief',
+  handle(async (req) => {
+    const { forecast, entries } = await loadForecast(req.body);
+
+    if (forecast.confidence === 'none') {
+      throw new BmoniError(
+        'No transaction history yet — add your sales and expenses first.',
+        400,
+        '/brief',
+        null
+      );
+    }
+
+    const started = Date.now();
+    const brief = await ai.generateBrief(forecast, entries);
+
+    return { brief, forecast, generatedInMs: Date.now() - started };
+  })
+);
+
+router.post(
+  '/ask',
+  handle(async (req) => {
+    const { question } = req.body as { question?: string };
+    if (!question?.trim()) {
+      throw new BmoniError('question is required', 400, '/ask', null);
+    }
+
+    const { forecast, entries } = await loadForecast(req.body);
+    return { answer: await ai.answerQuestion(question, forecast, entries) };
+  })
+);
+
+/* ---------------------------------------------------------------- */
+/* Payout — the NGN offramp, six calls behind one endpoint           */
+/* ---------------------------------------------------------------- */
+
+router.get(
+  '/banks',
+  handle(async () => bmoni.listNigerianBanks(requireUserId()))
+);
+
+router.post(
+  '/payout/verify',
+  handle(async (req) => {
+    const { accountNumber, bankCode } = req.body as Record<string, string>;
+    if (!accountNumber || !bankCode) {
+      throw new BmoniError('accountNumber and bankCode are required', 400, '/payout/verify', null);
+    }
+
+    return bmoni.verifyNigerianAccount(requireUserId(), { accountNumber, bankCode });
+  })
+);
+
+// AI recommendations are advisory only — this runs solely on an explicit,
+// user-confirmed request, never automatically off the back of a suggestion.
+router.post(
+  '/payout',
+  handle(async (req) => {
+    const { accountNumber, bankCode, bankName, amount, confirmed } = req.body as {
+      accountNumber?: string;
+      bankCode?: string;
+      bankName?: string;
+      amount?: number | string;
+      confirmed?: boolean;
+    };
+
+    if (!confirmed) {
+      throw new BmoniError('Payout requires explicit user confirmation', 400, '/payout', null);
+    }
+    if (!accountNumber || !bankCode || !amount) {
+      throw new BmoniError('accountNumber, bankCode and amount are required', 400, '/payout', null);
+    }
+
+    const userId = requireUserId();
+    const walletId = requireWalletId();
+
+    // Note: the sandbox resolves a name for any well-formed account number, so
+    // this confirms reachability of the endpoint, not that the payee is real.
+    const verified = await bmoni.verifyNigerianAccount(userId, { accountNumber, bankCode });
+
+    const account = await bmoni.registerWithdrawalAccount(userId, {
+      accountNumber,
+      bankCode,
+      bankName: bankName ?? verified.bankName,
+      accountHolderName: verified.accountName
+    });
+
+    const proposal = await bmoni.createOfframpProposal(userId, walletId, {
+      bankAccountId: account.id,
+      fromAmount: String(amount)
+    });
+
+    const signed = await bmoni.signProposal(userId, proposal.proposalId);
+    updateSession({ withdrawalAccountId: account.id, lastProposalId: proposal.proposalId });
+
+    return { proposalId: proposal.proposalId, status: signed.status ?? proposal.status, recipient: verified, signed };
+  })
+);
+
+router.get(
+  '/payout/:proposalId',
+  handle(async (req) => bmoni.getProposal(requireUserId(), req.params.proposalId))
+);
+
+/* ---------------------------------------------------------------- */
+/* Webhook                                                           */
+/* ---------------------------------------------------------------- */
+
+// Documented events are onboarding-related (employee.linked, onboarding.completed,
+// onboarding.failed, kyc.action_required). Payment completion is NOT delivered by
+// webhook — poll GET /api/payout/:proposalId for that.
 router.post('/webhook', (req: Request, res: Response) => {
   const webhookSecret = process.env.BMONI_WEBHOOK_SECRET;
 
@@ -68,10 +315,26 @@ router.post('/webhook', (req: Request, res: Response) => {
     return res.status(401).json({ error: 'Invalid signature' });
   }
 
-  const event = req.body;
-  console.log('Verified webhook event:', event);
-  // TODO: map event types to payment updates, reconciliation, or notifications.
+  console.log('Verified webhook event:', req.body);
   return res.status(200).json({ received: true });
+});
+
+// Surface sandbox failures with their real status and body so problems are
+// diagnosable in the room instead of collapsing into a generic 500.
+router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (error instanceof BmoniError) {
+    console.error(`BMONI error ${error.status} on ${error.path}:`, error.body);
+    return res.status(error.status === 400 ? 400 : 502).json({
+      error: error.message,
+      status: error.status,
+      path: error.path,
+      details: error.body
+    });
+  }
+
+  const message = error instanceof Error ? error.message : 'Unexpected error';
+  console.error('Request failed:', error);
+  return res.status(500).json({ error: message });
 });
 
 export default router;

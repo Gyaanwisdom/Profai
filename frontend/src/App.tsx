@@ -1,619 +1,517 @@
-import { useEffect, useMemo, useState } from 'react';
-import { BalanceResponse, Transaction, getBalance, getPaymentStatus, getTransactions, initiatePayment, linkWallet } from './api';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import * as api from './api';
+import { naira } from './api';
 
-const sampleTransactions: Transaction[] = [
-  { id: 'txn-1', date: 'Today', description: 'Sale from retail counter', amount: 32500, type: 'credit' },
-  { id: 'txn-2', date: 'Today', description: 'Transport cost', amount: 4600, type: 'debit' },
-  { id: 'txn-3', date: 'Yesterday', description: 'Supplier payment', amount: 12500, type: 'debit' },
-  { id: 'txn-4', date: 'Yesterday', description: 'Personal withdrawal', amount: 9000, type: 'debit' },
-  { id: 'txn-5', date: '2 days ago', description: 'Bulk stock restock', amount: 78000, type: 'debit' },
-  { id: 'txn-6', date: '3 days ago', description: 'Customer payment', amount: 18000, type: 'credit' }
-];
+// Nothing in this file invents a number. Every figure is either read from the
+// BMONI sandbox or computed by the backend's forecasting engine. When a call
+// fails the UI says so — a demo that silently renders plausible fiction is worse
+// than one that shows an error.
+
+type Loadable<T> = { data: T | null; error: string | null; loading: boolean };
+
+const idle = <T,>(): Loadable<T> => ({ data: null, error: null, loading: false });
+
+const describeError = (error: unknown): string =>
+  error instanceof api.ApiError ? error.message : error instanceof Error ? error.message : 'Something went wrong';
+
+const CONFIDENCE_COPY: Record<api.Forecast['confidence'], string> = {
+  none: 'No history yet',
+  low: 'Low confidence — directional only',
+  medium: 'Medium confidence',
+  high: 'High confidence'
+};
 
 function App() {
-  const [balance, setBalance] = useState<BalanceResponse | null>(null);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [paymentId, setPaymentId] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string>('Ready');
-  const [isLoading, setIsLoading] = useState(false);
-  const [recipient, setRecipient] = useState('sandbox-merchant');
-  const [amount, setAmount] = useState(4200);
-  const [walletConnected, setWalletConnected] = useState(false);
-  const [assistantInput, setAssistantInput] = useState('What should I do today?');
-  const [assistantReply, setAssistantReply] = useState('Ask the CFO layer about spend, stock, or credit risk.');
-  const [scenarioAmount, setScenarioAmount] = useState(50000);
-  const [scenarioDays, setScenarioDays] = useState(3);
-  const [policyLimit, setPolicyLimit] = useState(10000);
-  const [policyWithdrawalPercent, setPolicyWithdrawalPercent] = useState(20);
-  const [policyOverdueDays, setPolicyOverdueDays] = useState(3);
+  const [status, setStatus] = useState<api.Status | null>(null);
+  const [balance, setBalance] = useState<Loadable<api.Balance>>(idle());
+  const [forecast, setForecast] = useState<Loadable<api.Forecast>>(idle());
+  const [ledger, setLedger] = useState<Loadable<api.LedgerEntry[]>>(idle());
+  const [brief, setBrief] = useState<Loadable<api.BriefResponse>>(idle());
 
-  useEffect(() => {
-    loadBalance();
+  const [entryDesc, setEntryDesc] = useState('');
+  const [entryAmount, setEntryAmount] = useState('');
+  const [entryDirection, setEntryDirection] = useState<'in' | 'out'>('in');
+  const [entrySaving, setEntrySaving] = useState(false);
+
+  const [question, setQuestion] = useState('');
+  const [answer, setAnswer] = useState<Loadable<string>>(idle());
+
+  const [banks, setBanks] = useState<api.Bank[]>([]);
+  const [bankCode, setBankCode] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [payAmount, setPayAmount] = useState('');
+  const [payReason, setPayReason] = useState<string | null>(null);
+  const [verified, setVerified] = useState<api.VerifiedAccount | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [payout, setPayout] = useState<Loadable<api.PayoutResult>>(idle());
+  const [confirming, setConfirming] = useState(false);
+
+  // Manual records live in localStorage; the merged view (manual + BMONI
+  // wallet activity) comes back from the forecast call.
+  const [manual, setManual] = useState<api.LedgerEntry[]>(() => api.loadLedger());
+
+  const load = useCallback(async (entries: api.LedgerEntry[]) => {
+    setBalance((s) => ({ ...s, loading: true }));
+    setForecast((s) => ({ ...s, loading: true }));
+
+    const [s, b, f] = await Promise.allSettled([
+      api.getStatus(),
+      api.getBalance(),
+      api.getForecast(entries)
+    ]);
+
+    if (s.status === 'fulfilled') setStatus(s.value);
+    setBalance(
+      b.status === 'fulfilled'
+        ? { data: b.value, error: null, loading: false }
+        : { data: null, error: describeError(b.reason), loading: false }
+    );
+
+    if (f.status === 'fulfilled') {
+      setForecast({ data: f.value, error: null, loading: false });
+      setLedger({ data: f.value.entries, error: null, loading: false });
+    } else {
+      setForecast({ data: null, error: describeError(f.reason), loading: false });
+      // Still show what the owner typed, even if the merge call failed.
+      setLedger({ data: entries, error: null, loading: false });
+    }
   }, []);
 
-  const visibleTransactions = transactions.length ? transactions : sampleTransactions;
-  const currentBalance: BalanceResponse = balance ?? { currency: 'NGN', amount: 420000, available: 184500 };
+  useEffect(() => {
+    void load(api.loadLedger());
+    api.getBanks().then(setBanks).catch(() => setBanks([]));
+  }, [load]);
 
-  const insight = useMemo(() => {
-    const totalDebit = visibleTransactions.filter((tx) => tx.type === 'debit').reduce((sum, tx) => sum + tx.amount, 0);
-    const burnRate = totalDebit / Math.max(visibleTransactions.length, 1);
-    const buffer = currentBalance.available - burnRate * 3;
-    const daysToShortage = Math.max(0, Math.floor(currentBalance.available / Math.max(burnRate, 1)));
-    const safeToSpend = Math.max(0, currentBalance.available - Math.max(1500, burnRate * 2));
-    const healthScore = Math.max(55, Math.min(96, Math.round(85 + buffer / 200)));
-    const restockAdvice = buffer < 0
-      ? 'Restock earlier than usual to protect continuity and prevent stock-outs.'
-      : 'Your runway supports a steady restock rhythm without overcommitting cash.';
-    const leakageSignal = totalDebit > 3500
-      ? 'A notable share of spending appears concentrated in recurring debits; review margin leakage.'
-      : 'Spending is disciplined; leakage signals remain low.';
-    const creditRisk = daysToShortage < 7
-      ? 'Credit risk is rising; tighten customer terms and preserve liquidity.'
-      : 'Credit exposure is manageable with current cashflow strength.';
-
-    return {
-      healthScore,
-      daysToShortage,
-      safeToSpend,
-      recommendation: buffer < 0
-        ? 'Cashflow alert: available funds may not cover the next operating cycle. Reduce discretionary spend and protect stock.'
-        : 'Cashflow is healthy. Your current balance supports the next operating cycle with room to act.',
-      restockAdvice,
-      leakageSignal,
-      creditRisk
-    };
-  }, [currentBalance.available, visibleTransactions]);
-
-  const scenarioResult = useMemo(() => {
-    const projectedBalance = currentBalance.available - scenarioAmount;
-    const projectedRunway = projectedBalance / Math.max(1, currentBalance.available / Math.max(7, scenarioDays));
-    const isSafe = projectedBalance > 0 && projectedBalance > 15000;
-
-    return {
-      projectedBalance,
-      projectedRunway,
-      status: isSafe ? 'Still workable' : 'Risky move',
-      narrative: isSafe
-        ? `This purchase would leave about NGN ${projectedBalance.toLocaleString()} available and still preserve flexibility for the next ${scenarioDays} days.`
-        : `This purchase would compress liquidity quickly. Delay it or split it into smaller steps.`
-    };
-  }, [currentBalance.available, scenarioAmount, scenarioDays]);
-
-  const bmoniFlow = useMemo(() => [
-    {
-      title: 'Create the sandbox user',
-      detail: 'Register a unique test profile with email and phone so later BMONI requests can reference the returned user ID.',
-      status: 'Ready'
-    },
-    {
-      title: 'Create the wallet',
-      detail: 'Use the owner-proof challenge and managed smart wallet flow with CNGN to prepare a self-custodied wallet.',
-      status: walletConnected ? 'Connected' : 'Pending link'
-    },
-    {
-      title: 'Complete KYC',
-      detail: 'Follow the sandbox KYC flow with the test BVN and confirm onboarding status before any money movement.',
-      status: 'Sandbox-ready'
-    },
-    {
-      title: 'Activate the NGN rail',
-      detail: 'Start Nigeria onboarding to enable wallet balances, deposits, withdrawals, and transfer activity in the demo.',
-      status: 'Recommended'
-    },
-    {
-      title: 'Request test funds',
-      detail: 'Ask the hackathon team for CNGN test funds so the sandbox wallet can support a realistic live payment flow.',
-      status: 'Needed for full demo'
-    }
-  ], [walletConnected]);
-
-  const explainability = useMemo(() => [
-    `The plan is based on ${visibleTransactions.length} recent operating transactions and current available cash.`,
-    `Your runway is currently about ${insight.daysToShortage} days, so the AI is protecting the next operating cycle before recommending a move.`,
-    `The restock suggestion is driven by the current burn rate and the buffer between cash on hand and expected outflows.`
-  ], [visibleTransactions.length, insight.daysToShortage]);
-
-  const policyAlerts = useMemo(() => {
-    const alerts = [] as Array<{ title: string; detail: string; severity: 'High' | 'Medium' }>;
-
-    if (scenarioAmount > policyLimit) {
-      alerts.push({
-        title: 'Large purchase guardrail',
-        detail: `A purchase above NGN ${policyLimit.toLocaleString()} should be reviewed before it posts.`,
-        severity: 'High'
-      });
-    }
-
-    const personalWithdrawal = visibleTransactions.find((tx) => tx.description.toLowerCase().includes('withdrawal'));
-    if (personalWithdrawal && (personalWithdrawal.amount / Math.max(currentBalance.available, 1)) * 100 > policyWithdrawalPercent) {
-      alerts.push({
-        title: 'Soft block for personal withdrawals',
-        detail: `This withdrawal exceeds the ${policyWithdrawalPercent}% guardrail and should need approval.`,
-        severity: 'Medium'
-      });
-    }
-
-    if (policyOverdueDays <= 3) {
-      alerts.push({
-        title: 'Overdue payment reminder',
-        detail: 'The policy is set to notify the owner if supplier payments become overdue within the next few days.',
-        severity: 'Medium'
-      });
-    }
-
-    return alerts;
-  }, [currentBalance.available, policyLimit, policyOverdueDays, policyWithdrawalPercent, scenarioAmount, visibleTransactions]);
-
-  const anomalySignals = useMemo(() => {
-    const sorted = [...visibleTransactions].sort((a, b) => b.amount - a.amount);
-    const highValue = sorted[0];
-    const duplicateLike = visibleTransactions.filter((tx) => tx.description.toLowerCase().includes('payment')).length > 2;
-
-    const signals = [] as Array<{ title: string; detail: string; confidence: string }>;
-
-    if (highValue && highValue.amount > 60000) {
-      signals.push({
-        title: 'Unusual large outflow',
-        detail: `${highValue.description} is unusually large relative to recent activity.`,
-        confidence: 'High'
-      });
-    }
-
-    if (duplicateLike) {
-      signals.push({
-        title: 'Repeated payment pattern',
-        detail: 'Multiple similar payments were detected in a short window; review for copy-paste or duplicate submission.',
-        confidence: 'Medium'
-      });
-    }
-
-    if (!signals.length) {
-      signals.push({
-        title: 'No suspicious pattern detected',
-        detail: 'Current activity looks normal, but the monitor stays active for unusual changes.',
-        confidence: 'Low'
-      });
-    }
-
-    return signals;
-  }, [visibleTransactions]);
-
-  const loadBalance = async () => {
-    setIsLoading(true);
+  const runBrief = async () => {
+    setBrief({ data: null, error: null, loading: true });
     try {
-      const data = await getBalance();
-      setBalance(data);
-      setStatusMessage('Balance loaded');
-    } catch {
-      setStatusMessage('Balance fetch failed');
+      setBrief({ data: await api.getBrief(manual), error: null, loading: false });
+    } catch (error) {
+      setBrief({ data: null, error: describeError(error), loading: false });
+    }
+  };
+
+  const submitEntry = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const amount = Number(entryAmount);
+    if (!entryDesc.trim() || !Number.isFinite(amount) || amount <= 0) return;
+
+    setEntrySaving(true);
+    const next = api.addEntry({ description: entryDesc.trim(), amount, direction: entryDirection });
+    setManual(next);
+    setEntryDesc('');
+    setEntryAmount('');
+    await load(next);
+    setEntrySaving(false);
+  };
+
+  const removeEntry = async (id: string) => {
+    const next = api.deleteEntry(id);
+    setManual(next);
+    await load(next);
+  };
+
+  const submitQuestion = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!question.trim()) return;
+    setAnswer({ data: null, error: null, loading: true });
+    try {
+      const { answer: text } = await api.ask(question.trim(), manual);
+      setAnswer({ data: text, error: null, loading: false });
+    } catch (error) {
+      setAnswer({ data: null, error: describeError(error), loading: false });
+    }
+  };
+
+  // The PRD's core loop: an AI action becomes a prefilled payment the owner
+  // still has to confirm. The AI proposes; it never executes.
+  const actOnRecommendation = (action: string) => {
+    const match = action.match(/₦\s?([\d,]+)/);
+    if (match) setPayAmount(match[1].replace(/,/g, ''));
+    setPayReason(action);
+    document.getElementById('pay')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const verify = async () => {
+    if (accountNumber.length !== 10 || !bankCode) return;
+    setVerifying(true);
+    setVerified(null);
+    try {
+      setVerified(await api.verifyAccount({ accountNumber, bankCode }));
+    } catch (error) {
+      setPayout({ data: null, error: describeError(error), loading: false });
     } finally {
-      setIsLoading(false);
+      setVerifying(false);
     }
   };
 
-  const loadTransactions = async () => {
-    setIsLoading(true);
+  const confirmPayout = async () => {
+    const bank = banks.find((b) => b.bankCode === bankCode);
+    if (!verified || !bank || !payAmount) return;
+
+    setConfirming(false);
+    setPayout({ data: null, error: null, loading: true });
     try {
-      const data = await getTransactions();
-      setTransactions(data);
-      setStatusMessage('Transactions loaded');
-    } catch {
-      setStatusMessage('Transactions fetch failed');
-    } finally {
-      setIsLoading(false);
+      const result = await api.sendPayout({
+        accountNumber,
+        bankCode,
+        bankName: bank.bankName,
+        amount: payAmount
+      });
+      setPayout({ data: result, error: null, loading: false });
+      await load(manual);
+    } catch (error) {
+      setPayout({ data: null, error: describeError(error), loading: false });
     }
   };
 
-  const connectWallet = async () => {
-    try {
-      const data = await linkWallet();
-      const fallbackUrl = 'https://embedded-dev.bmoni.com/docs';
-      const candidate = data?.loginUrl?.trim() || fallbackUrl;
+  const f = forecast.data;
+  const entries = ledger.data ?? [];
+  const hasHistory = Boolean(f && f.confidence !== 'none');
 
-      try {
-        const url = new URL(candidate);
-        if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-          throw new Error('Unsupported scheme');
-        }
-
-        const newWindow = window.open(url.toString(), '_blank', 'noopener,noreferrer');
-        if (!newWindow) {
-          window.location.assign(url.toString());
-        }
-        setWalletConnected(true);
-        setStatusMessage('Sandbox wallet setup opened. Follow the BMONI flow in the new tab if needed.');
-      } catch {
-        const newWindow = window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
-        if (!newWindow) {
-          window.location.assign(fallbackUrl);
-        }
-        setStatusMessage('The sandbox link was unavailable, so the BMONI docs were opened instead.');
-      }
-    } catch {
-      setStatusMessage('Wallet link failed');
-    }
-  };
-
-  const handlePayment = async () => {
-    if (!recipient.trim() || amount <= 0) {
-      setStatusMessage('Enter a valid recipient and amount.');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const payment = await initiatePayment({ recipient, amount });
-      setPaymentId(payment.paymentId);
-      setStatusMessage(payment.message);
-    } catch {
-      setStatusMessage('Payment initiation failed');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const refreshStatus = async () => {
-    if (!paymentId) {
-      setStatusMessage('No payment to refresh.');
-      return;
-    }
-
-    try {
-      const status = await getPaymentStatus(paymentId);
-      setStatusMessage(`${status.message} (status: ${status.status})`);
-    } catch {
-      setStatusMessage('Payment status refresh failed');
-    }
-  };
-
-  const askAssistant = () => {
-    const input = assistantInput.toLowerCase();
-
-    if (input.includes('restock')) {
-      setAssistantReply(`Restock recommendation: ${insight.restockAdvice}`);
-    } else if (input.includes('risk')) {
-      setAssistantReply(`Credit view: ${insight.creditRisk}`);
-    } else if (input.includes('leak')) {
-      setAssistantReply(`Leakage signal: ${insight.leakageSignal}`);
-    } else {
-      setAssistantReply(`Daily brief: ${insight.recommendation} Safe to spend about NGN ${insight.safeToSpend.toLocaleString()} today.`);
-    }
-  };
-
-  const balanceDisplay = balance
-    ? `${balance.currency} ${balance.amount.toLocaleString()}`
-    : 'Not loaded';
+  const runway = useMemo(() => {
+    if (!f) return null;
+    if (f.daysToShortage === null) return 'Cash positive';
+    return `${f.daysToShortage} days`;
+  }, [f]);
 
   return (
-    <div className="app-shell">
+    <div className="shell">
       <header className="topbar">
-        <div className="brand-block">
-          <div className="brand-mark">AI</div>
+        <div className="brand">
+          <span className="mark">₦</span>
           <div>
-            <div className="brand-name">ProFai</div>
-            <div className="brand-subtitle">BMONI-powered AI CFO workspace</div>
+            <strong>PilotAI</strong>
+            <span>AI CFO for Nigerian micro-business</span>
           </div>
         </div>
-        <nav>
-          <a href="#overview">Home</a>
-          <a href="#wallet">Wallet</a>
-          <a href="#insights">Insights</a>
-          <a href="#payments">Payments</a>
-        </nav>
+        <div className="conn">
+          {status?.session.smartWalletAddress ? (
+            <>
+              <span className="dot live" />
+              <div className="conn-text">
+                <strong>Live BMONI sandbox</strong>
+                <code>{status.session.smartWalletAddress}</code>
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="dot down" />
+              <span>Backend unreachable</span>
+            </>
+          )}
+        </div>
       </header>
 
       <main>
-        <section className="hero" id="overview">
-          <div className="hero-copy">
-            <p className="hero-tag">BMONI sandbox + AI intelligence</p>
-            <h1>Know what is about to happen, and what to do next.</h1>
-            <p>
-              ProFai turns BMONI sandbox wallet activity into a clear operating routine with cashflow forecasts, spend guidance, and one-tap payment execution.
+        {/* ---------------- Daily brief ---------------- */}
+        <section className="brief-panel">
+          <div className="section-head">
+            <div>
+              <p className="label">AI CFO</p>
+              <h1>Today&apos;s brief</h1>
+            </div>
+            <button className="primary" onClick={runBrief} disabled={brief.loading || !hasHistory}>
+              {brief.loading ? 'Thinking…' : 'Generate brief'}
+            </button>
+          </div>
+
+          {!hasHistory && !forecast.loading && (
+            <p className="empty">
+              No transaction history yet. Add today&apos;s sales and expenses below — the forecast and brief
+              run on your records merged with BMONI wallet activity.
             </p>
-            <div className="hero-actions">
-              <button onClick={connectWallet}>Connect wallet</button>
-              <button className="secondary" onClick={loadTransactions}>View activity</button>
-            </div>
-            <div className="hero-meta">
-              <span>What-if simulation</span>
-              <span>Explainable AI</span>
-              <span>Live sandbox flow</span>
-            </div>
-          </div>
+          )}
 
-          <aside className="hero-panel">
-            <div className="status-card">
-              <div>
-                <span className="label">Workspace status</span>
-                <h2>{walletConnected ? 'Connected' : 'Ready to connect'}</h2>
-              </div>
-              <div className="status-pill">AI briefing</div>
-            </div>
+          {brief.error && <p className="error">{brief.error}</p>}
 
-            <div className="hero-stats">
-              <div>
-                <strong>Financial health</strong>
-                <p>{insight.healthScore}/100</p>
-              </div>
-              <div>
-                <strong>Days to shortage</strong>
-                <p>{insight.daysToShortage} days</p>
-              </div>
-              <div>
-                <strong>Safe to spend</strong>
-                <p>NGN {insight.safeToSpend.toLocaleString()}</p>
-              </div>
-            </div>
-          </aside>
-        </section>
+          {brief.data && (
+            <article className="brief">
+              <h2>{brief.data.brief.headline}</h2>
+              <p className="situation">{brief.data.brief.situation}</p>
 
-        <section className="command-center" id="insights">
-          <div className="command-header">
-            <div>
-              <p className="section-label">AI CFO command center</p>
-              <h2>Today&apos;s brief</h2>
-            </div>
-            <div className="command-badge">Auto-generated insight</div>
-          </div>
-
-          <div className="metric-grid">
-            <article className="metric-card">
-              <span className="metric-label">Financial health score</span>
-              <strong>{insight.healthScore}/100</strong>
-              <p>Built from runway, liquidity, and recent spend behaviour.</p>
-            </article>
-            <article className="metric-card">
-              <span className="metric-label">Days to shortage</span>
-              <strong>{insight.daysToShortage} days</strong>
-              <p>Current runway based on observed outflow pace.</p>
-            </article>
-            <article className="metric-card">
-              <span className="metric-label">Safe to spend</span>
-              <strong>NGN {insight.safeToSpend.toLocaleString()}</strong>
-              <p>Protecting the next operating cycle while staying responsive.</p>
-            </article>
-          </div>
-
-          <div className="insight-strip">
-            <div>
-              <h3>Daily spending advisor</h3>
-              <p>{insight.recommendation}</p>
-            </div>
-            <div>
-              <h3>Restock intelligence</h3>
-              <p>{insight.restockAdvice}</p>
-            </div>
-          </div>
-        </section>
-
-        <section className="bmoni-flow" id="wallet">
-          <div className="command-header">
-            <div>
-              <p className="section-label">BMONI sandbox flow</p>
-              <h2>Guided by the hackathon integration path</h2>
-            </div>
-            <div className="command-badge">Following the sandbox playbook</div>
-          </div>
-
-          <div className="flow-grid">
-            {bmoniFlow.map((step) => (
-              <article key={step.title} className="flow-card">
-                <div className="flow-title-row">
-                  <h3>{step.title}</h3>
-                  <span className="flow-pill">{step.status}</span>
-                </div>
-                <p>{step.detail}</p>
-              </article>
-            ))}
-          </div>
-        </section>
-
-        <section className="feature-grid" id="wallet">
-          <article>
-            <h3>Smart transaction import</h3>
-            <p>Import recent banking movement into a clear operating record without losing context.</p>
-          </article>
-          <article>
-            <h3>Profit leakage detection</h3>
-            <p>{insight.leakageSignal}</p>
-          </article>
-          <article>
-            <h3>Credit risk analysis</h3>
-            <p>{insight.creditRisk}</p>
-          </article>
-          <article>
-            <h3>Cash flow prediction</h3>
-            <p>This workspace forecasts near-term pressure points so teams can act before they become urgent.</p>
-          </article>
-        </section>
-
-        <section className="assistant-panel" id="assistant">
-          <div className="assistant-copy">
-            <p className="section-label">AI assistant</p>
-            <h2>Ask the CFO layer anything</h2>
-            <p>Use it to understand safe spend, stock pressure, and the next best action in plain language.</p>
-          </div>
-          <div className="assistant-box">
-            <textarea
-              value={assistantInput}
-              onChange={(event) => setAssistantInput(event.target.value)}
-              rows={3}
-            />
-            <button onClick={askAssistant}>Ask AI CFO</button>
-            <div className="assistant-response">{assistantReply}</div>
-          </div>
-        </section>
-
-        <section className="experience-grid">
-          <article className="experience-card">
-            <div className="card-badge">Real-time scenario simulation</div>
-            <h3>What-if planning in seconds</h3>
-            <p>Instantly test whether a purchase, payroll move, or stock order will leave the business solvent for the next few days.</p>
-            <div className="input-stack">
-              <label>
-                <span>Purchase amount (NGN)</span>
-                <input
-                  type="number"
-                  value={scenarioAmount}
-                  onChange={(event) => setScenarioAmount(Number(event.target.value))}
-                  min={1000}
-                />
-              </label>
-              <label>
-                <span>Horizon (days)</span>
-                <input
-                  type="number"
-                  value={scenarioDays}
-                  onChange={(event) => setScenarioDays(Number(event.target.value))}
-                  min={1}
-                />
-              </label>
-            </div>
-            <div className="scenario-result">
-              <div>
-                <span className="metric-label">Projected balance</span>
-                <strong>NGN {scenarioResult.projectedBalance.toLocaleString()}</strong>
-              </div>
-              <div>
-                <span className="metric-label">Signal</span>
-                <strong>{scenarioResult.status}</strong>
-              </div>
-            </div>
-            <p className="scenario-note">{scenarioResult.narrative}</p>
-          </article>
-
-          <article className="experience-card">
-            <div className="card-badge">Explainable AI layer</div>
-            <h3>Every recommendation has a reason</h3>
-            <ul className="signal-list">
-              {explainability.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </article>
-
-          <article className="experience-card">
-            <div className="card-badge">Autonomous expense policy</div>
-            <h3>Guardrails that act before damage</h3>
-            <div className="input-stack policy-grid">
-              <label>
-                <span>Flag purchases above (NGN)</span>
-                <input
-                  type="number"
-                  value={policyLimit}
-                  onChange={(event) => setPolicyLimit(Number(event.target.value))}
-                  min={1000}
-                />
-              </label>
-              <label>
-                <span>Personal withdrawal cap (%)</span>
-                <input
-                  type="number"
-                  value={policyWithdrawalPercent}
-                  onChange={(event) => setPolicyWithdrawalPercent(Number(event.target.value))}
-                  min={1}
-                  max={100}
-                />
-              </label>
-              <label>
-                <span>Alert overdue payments in (days)</span>
-                <input
-                  type="number"
-                  value={policyOverdueDays}
-                  onChange={(event) => setPolicyOverdueDays(Number(event.target.value))}
-                  min={1}
-                />
-              </label>
-            </div>
-            <ul className="signal-list">
-              {policyAlerts.map((alert) => (
-                <li key={alert.title}>
-                  <strong>{alert.title}</strong>
-                  <span>{alert.detail}</span>
-                  <em>{alert.severity}</em>
-                </li>
-              ))}
-            </ul>
-          </article>
-
-          <article className="experience-card">
-            <div className="card-badge">Fraud & anomaly watch</div>
-            <h3>Suspicious activity gets surfaced early</h3>
-            <ul className="signal-list">
-              {anomalySignals.map((signal) => (
-                <li key={signal.title}>
-                  <strong>{signal.title}</strong>
-                  <span>{signal.detail}</span>
-                  <em>{signal.confidence}</em>
-                </li>
-              ))}
-            </ul>
-          </article>
-        </section>
-
-        <section className="dashboard" id="payments">
-          <div className="dashboard-card">
-            <h3>Balance</h3>
-            <div className="balance-value">
-              {isLoading ? 'Loading...' : balanceDisplay}
-            </div>
-            <div className="balance-details">
-              {balance ? `Available: ${balance.currency} ${balance.available.toLocaleString()}` : 'Connect wallet to fetch balance.'}
-            </div>
-            <button onClick={loadBalance}>Refresh balance</button>
-          </div>
-
-          <div className="dashboard-card">
-            <h3>Transactions</h3>
-            <div className="transactions-list">
-              {visibleTransactions.length ? (
-                visibleTransactions.map((tx) => (
-                  <div key={tx.id} className="transaction-row">
-                    <span>{tx.date}</span>
-                    <span>{tx.description}</span>
-                    <span className={tx.type}>{tx.type === 'debit' ? `- ${tx.amount}` : `+ ${tx.amount}`}</span>
-                  </div>
-                ))
-              ) : (
-                <div className="empty-state">No transactions loaded.</div>
+              {brief.data.brief.actions.length > 0 && (
+                <ul className="actions">
+                  {brief.data.brief.actions.map((action) => (
+                    <li key={action}>
+                      <span>{action}</span>
+                      <button className="link" onClick={() => actOnRecommendation(action)}>
+                        Act on this →
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
+
+              {brief.data.brief.watchOut && <p className="watch">⚠ {brief.data.brief.watchOut}</p>}
+
+              <footer className="brief-foot">
+                <span>{brief.data.brief.confidenceNote}</span>
+                <span>generated in {(brief.data.generatedInMs / 1000).toFixed(1)}s</span>
+              </footer>
+            </article>
+          )}
+        </section>
+
+        {/* ---------------- Metrics ---------------- */}
+        <section className="metrics">
+          <article>
+            <span className="label">Wallet balance</span>
+            {balance.error ? (
+              <strong className="err">unavailable</strong>
+            ) : (
+              <strong>{balance.data ? naira(balance.data.amount) : '—'}</strong>
+            )}
+            <p>{balance.data ? `${balance.data.currency} · live from BMONI` : balance.error ?? 'Loading…'}</p>
+          </article>
+          <article>
+            <span className="label">Financial health</span>
+            <strong>{f ? `${f.healthScore}/100` : '—'}</strong>
+            <p>{f ? CONFIDENCE_COPY[f.confidence] : 'Loading…'}</p>
+          </article>
+          <article>
+            <span className="label">Runway</span>
+            <strong>{runway ?? '—'}</strong>
+            <p>{f ? `Net burn ${naira(f.netDailyBurn)}/day` : 'Loading…'}</p>
+          </article>
+          <article>
+            <span className="label">Safe to spend today</span>
+            <strong>{f ? naira(f.safeToSpendToday) : '—'}</strong>
+            <p>Holds back 3 days of burn</p>
+          </article>
+        </section>
+
+        {/* ---------------- Explainability ---------------- */}
+        {f && (
+          <section className="two-col">
+            <article className="card">
+              <h3>Why the AI says this</h3>
+              <ul className="basis">
+                {f.basis.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+              <p className="note">
+                Every figure above is computed from your records — the model writes the wording, not the
+                numbers.
+              </p>
+            </article>
+
+            <article className="card">
+              <h3>Unusual activity</h3>
+              {f.anomalies.length === 0 ? (
+                <p className="empty">Nothing unusual detected in the current window.</p>
+              ) : (
+                <ul className="anomalies">
+                  {f.anomalies.map((a) => (
+                    <li key={a.category}>
+                      <strong>{a.category}</strong>
+                      <span>{a.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </article>
+          </section>
+        )}
+
+        {/* ---------------- Ledger ---------------- */}
+        <section className="card" id="ledger">
+          <div className="section-head">
+            <div>
+              <p className="label">Records</p>
+              <h2>Sales &amp; expenses</h2>
             </div>
-            <button onClick={loadTransactions}>Reload activity</button>
+            <span className="chip">{entries.length} entries</span>
           </div>
 
-          <div className="dashboard-card wide" id="insight">
-            <h3>Cashflow insight</h3>
-            <p>{insight.recommendation}</p>
+          <form className="entry-form" onSubmit={submitEntry}>
+            <input
+              placeholder="e.g. POS sales, supplier restock"
+              value={entryDesc}
+              onChange={(e) => setEntryDesc(e.target.value)}
+            />
+            <input
+              type="number"
+              placeholder="Amount"
+              min="1"
+              value={entryAmount}
+              onChange={(e) => setEntryAmount(e.target.value)}
+            />
+            <div className="toggle">
+              <button
+                type="button"
+                className={entryDirection === 'in' ? 'on' : ''}
+                onClick={() => setEntryDirection('in')}
+              >
+                Money in
+              </button>
+              <button
+                type="button"
+                className={entryDirection === 'out' ? 'on' : ''}
+                onClick={() => setEntryDirection('out')}
+              >
+                Money out
+              </button>
+            </div>
+            <button className="primary" type="submit" disabled={entrySaving}>
+              {entrySaving ? 'Saving…' : 'Add'}
+            </button>
+          </form>
+
+          {ledger.error && <p className="error">{ledger.error}</p>}
+
+          {entries.length === 0 ? (
+            <p className="empty">No records yet.</p>
+          ) : (
+            <ul className="entries">
+              {[...entries].reverse().map((entry) => (
+                <li key={entry.id}>
+                  <span className={`pill ${entry.origin}`}>{entry.origin === 'bmoni' ? 'BMONI' : 'manual'}</span>
+                  <span className="desc">{entry.description}</span>
+                  <span className="cat">{entry.category}</span>
+                  <span className={`amt ${entry.direction}`}>
+                    {entry.direction === 'in' ? '+' : '−'}
+                    {naira(entry.amount)}
+                  </span>
+                  {entry.origin === 'manual' && (
+                    <button className="link" onClick={() => removeEntry(entry.id)}>
+                      remove
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* ---------------- Ask ---------------- */}
+        <section className="card">
+          <p className="label">Ask</p>
+          <h2>Ask your CFO anything</h2>
+          <form className="ask" onSubmit={submitQuestion}>
+            <input
+              placeholder="Can I afford to restock today?"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+            />
+            <button className="primary" type="submit" disabled={answer.loading || !hasHistory}>
+              {answer.loading ? 'Thinking…' : 'Ask'}
+            </button>
+          </form>
+          {answer.error && <p className="error">{answer.error}</p>}
+          {answer.data && <p className="answer">{answer.data}</p>}
+        </section>
+
+        {/* ---------------- Payment ---------------- */}
+        <section className="card" id="pay">
+          <p className="label">Payments</p>
+          <h2>Pay a supplier</h2>
+          {payReason && (
+            <p className="from-ai">
+              From the AI recommendation: <em>{payReason}</em>
+            </p>
+          )}
+
+          <div className="pay-grid">
+            <label>
+              <span>Bank</span>
+              <select value={bankCode} onChange={(e) => { setBankCode(e.target.value); setVerified(null); }}>
+                <option value="">Select bank…</option>
+                {banks.map((bank) => (
+                  <option key={bank.bankCode} value={bank.bankCode}>
+                    {bank.bankName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>Account number</span>
+              <input
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="10 digits"
+                value={accountNumber}
+                onChange={(e) => { setAccountNumber(e.target.value.replace(/\D/g, '')); setVerified(null); }}
+                onBlur={verify}
+              />
+            </label>
+            <label>
+              <span>Amount (₦)</span>
+              <input
+                type="number"
+                min="1"
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+              />
+            </label>
           </div>
 
-          <div className="dashboard-card wide">
-            <h3>Sandbox payment workflow</h3>
-            <div className="payment-grid">
-              <label>
-                <span>Recipient</span>
-                <input value={recipient} onChange={(event) => setRecipient(event.target.value)} />
-              </label>
-              <label>
-                <span>Amount (NGN)</span>
-                <input
-                  type="number"
-                  value={amount}
-                  onChange={(event) => setAmount(Number(event.target.value))}
-                  min={100}
-                />
-              </label>
+          {verifying && <p className="note">Verifying account…</p>}
+          {verified && (
+            <p className="verified">
+              Account resolves to <strong>{verified.accountHolderName}</strong>
+            </p>
+          )}
+
+          {!confirming ? (
+            <button
+              className="primary wide"
+              disabled={!verified || !payAmount || payout.loading}
+              onClick={() => setConfirming(true)}
+            >
+              Review payment
+            </button>
+          ) : (
+            <div className="confirm">
+              <p>
+                Send <strong>{naira(Number(payAmount))}</strong> to{' '}
+                <strong>{verified?.accountHolderName}</strong>? This signs a real BMONI proposal with your
+                wallet key.
+              </p>
+              <div className="confirm-actions">
+                <button className="ghost" onClick={() => setConfirming(false)}>
+                  Cancel
+                </button>
+                <button className="primary" onClick={confirmPayout}>
+                  Confirm &amp; sign
+                </button>
+              </div>
             </div>
-            <div className="hero-actions">
-              <button onClick={handlePayment}>Send payment</button>
-              <button onClick={refreshStatus} disabled={!paymentId}>Refresh status</button>
+          )}
+
+          {payout.loading && <p className="note">Creating and signing proposal…</p>}
+          {payout.error && <p className="error">{payout.error}</p>}
+          {payout.data && (
+            <div className="receipt">
+              <h4>Proposal signed</h4>
+              <dl>
+                <div>
+                  <dt>Proposal</dt>
+                  <dd><code>{payout.data.proposalId}</code></dd>
+                </div>
+                <div>
+                  <dt>Status</dt>
+                  <dd>{payout.data.status}</dd>
+                </div>
+                <div>
+                  <dt>Recipient</dt>
+                  <dd>{payout.data.recipient.accountHolderName}</dd>
+                </div>
+              </dl>
             </div>
-            <div className="status-box">{statusMessage}</div>
-          </div>
+          )}
         </section>
       </main>
 
-      <footer>
-        <p>ProFai — a secure, polished operating workspace for payments, visibility, and business cashflow confidence.</p>
+      <footer className="foot">
+        <span>PilotAI — BMONI sandbox. All figures live; no sample data.</span>
+        {status && (
+          <span className="flags">
+            BMONI {status.bmoniConfigured ? '✓' : '✗'} · signer {status.signerConfigured ? '✓' : '✗'} · AI{' '}
+            {status.aiConfigured ? '✓' : '✗'}
+          </span>
+        )}
       </footer>
     </div>
   );

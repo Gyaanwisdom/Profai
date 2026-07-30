@@ -1,77 +1,122 @@
-# BMONI Hackathon Demo
+# PilotAI
 
-Modern demo app for a BMONI sandbox prototype with AI-driven insights.
+An AI CFO for Nigerian micro-business owners, built on the BMONI Embedded sandbox.
 
-## Workspace structure
+PilotAI merges the owner's own sales and expense records with live BMONI wallet
+activity, forecasts the cash position, and turns that forecast into plain-language
+advice — then lets the owner act on it with a real, signed BMONI payment.
 
-- `frontend/` — React + Vite + TypeScript demo UI
-- `backend/` — Node + Express + TypeScript BMONI integration server
+## Architecture
 
-## Setup
+```
+frontend/   React + Vite + TypeScript    → Vercel static build
+backend/    Node + Express + TypeScript  → Vercel serverless function
+api/        thin entrypoint that imports the Express app
+```
 
-1. Open the workspace in VS Code.
-2. Run `npm install` from the repository root.
-3. Copy `backend/.env.example` to `backend/.env` and fill in sandbox credentials if available.
-4. Start the backend: `npm run dev:backend`.
-5. Start the frontend: `npm run dev:frontend`.
+One Vercel project serves both, so the API is same-origin — no CORS, no second
+service, no separate URL to configure.
 
-## Demo features
+**The API is stateless.** The owner's records live in the browser
+(`localStorage`) and travel in the body of each request; the server merges them
+with live BMONI wallet activity, forecasts, and returns. Nothing is held between
+invocations, which is what makes a serverless deployment safe here — an
+in-memory store would read empty whenever a request hit a cold instance.
 
-- Wallet connect / sandbox account linking
-- Balance enquiry
-- Transaction retrieval
-- Payment initiation and confirmation
-- API flow explanation section
-- Safe test-mode backend stub support for sandbox-only development
+### How the AI layer works
 
-## BMONI integration
+`backend/src/forecast.ts` computes **every number** — exponential smoothing over
+daily net flow, days-to-shortage, safe-to-spend, category anomalies, health score.
+`backend/src/ai.ts` only turns those numbers into sentences.
 
-The backend exposes sandbox-focused endpoints for:
-- wallet/account linking
-- balance enquiry
-- transaction retrieval
-- payment initiation
-- payment status confirmation
+Keeping the maths out of the model makes it auditable and stops the brief from
+inventing figures. Only aggregates and category names are sent to the model —
+never account numbers, wallet addresses, or BVNs.
 
-The frontend calls these endpoints through `/api/*` wrappers.
+## Local development
 
-## Notes
+```bash
+npm install
+cp backend/.env.example backend/.env    # fill in the keys
+npm run dev                             # backend :4000, frontend :5173
+```
 
-- The backend is designed for secure secret handling and can be extended with real BMONI sandbox credentials.
-- Use `backend/.env` to store `BMONI_API_KEY`, `BMONI_CLIENT_ID`, `BMONI_CLIENT_SECRET`, and `BMONI_WEBHOOK_SECRET`.
+Vite proxies `/api` to `localhost:4000`, so no frontend env var is needed locally.
 
-## Webhook support
+### Provisioning a sandbox identity
 
-The backend includes a secure webhook handler at `/api/webhook`.
-- It validates `x-bmoni-signature` using `BMONI_WEBHOOK_SECRET`
-- Logs verified payment update events
-- Is ready to be extended for payment reconciliation and status tracking
+BMONI requires a fixed order: create user → create wallet → KYC → activate the NGN
+rail → fund → read/move money. One command covers the first four:
+
+```bash
+npm run generate:key --workspace backend        # mints OWNER_PRIVATE_KEY
+npm run setup:sandbox --workspace backend -- \
+  --first-name Ada --email ada@example.com --phone +2348012345678
+```
+
+Copy the printed `BMONI_DEMO_*` values into `backend/.env`. Funding is manual —
+give BMONI staff the **same phone number** used above.
+
+## API
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/status` | Health + which credentials are configured |
+| `GET /api/balance` | Live wallet balance from BMONI |
+| `POST /api/forecast` | Cash-flow forecast — send `{ entries }` |
+| `POST /api/brief` | AI daily brief — send `{ entries }` |
+| `POST /api/ask` | Free-text question — send `{ question, entries }` |
+| `GET /api/banks` · `POST /api/payout/verify` | Payee lookup |
+| `POST /api/payout` | Create + sign a payout proposal (requires `confirmed: true`) |
 
 ## Deployment
 
-### Frontend
+One project on Vercel. `vercel.json` handles the build and routing, so there is
+no dashboard build config to set.
 
-Deploy the `frontend` app to Vercel. The app reads the backend entrypoint from `VITE_API_BASE_URL`.
-- Vercel build command: `npm run build`
-- Output directory: `dist`
-- Environment variable: `VITE_API_BASE_URL=https://<backend-host>`
+```bash
+npx vercel        # preview
+npx vercel --prod # production
+```
 
-### Backend
+Set these as **Environment Variables** in the Vercel project (Settings →
+Environment Variables), for Production and Preview:
 
-Recommended hosted backend: Render, Railway, or Heroku.
-- Deploy the `backend` directory as a Node web service
-- Build command: `npm install`
-- Start command: `npm run start`
-- Environment variables:
-  - `BMONI_API_KEY`
-  - `BMONI_API_SECRET` (if needed)
-  - `BMONI_BASE_URL=https://embedded-dev.bmoni.com`
-  - `BMONI_WEBHOOK_SECRET`
-  - `PORT=4000`
+| Variable | Notes |
+|---|---|
+| `BMONI_API_KEY` | Sandbox key |
+| `GROQ_API_KEY` | Powers the brief and chat |
+| `OWNER_PRIVATE_KEY` | Signs proposals — sandbox key only |
+| `BMONI_DEMO_USER_ID` | From `setup:sandbox` |
+| `BMONI_DEMO_WALLET_ID` | From `setup:sandbox` |
+| `BMONI_DEMO_WALLET_ADDRESS` | From `setup:sandbox` |
 
-### Vercel + Render setup
+`ALLOWED_ORIGINS` is not needed — the API is same-origin. Set it only if you
+point a different frontend at this API.
 
-This repo is a monorepo. Use the Vercel dashboard to deploy the `frontend` folder directly, or use the root `vercel.json` file to target `frontend/package.json`.
-On Vercel, set `VITE_API_BASE_URL` to the public backend service URL.
+After deploying, check `https://<your-app>.vercel.app/api/status`:
 
-On Render, point the service to the `backend` folder and use the provided env file template.
+```json
+{ "bmoniConfigured": true, "signerConfigured": true, "aiConfigured": true }
+```
+
+If `aiConfigured` is false the brief button stays disabled; if
+`signerConfigured` is false the payment flow fails at signing.
+
+> Environment variables are read at **runtime** by the function, so changing one
+> only needs a redeploy of the function — but `VITE_*` variables (if you use any)
+> are inlined at **build** time and always need a rebuild.
+
+## Known limitations
+
+- **The ledger lives in `localStorage`.** It is per-browser and not synced or
+  backed up — clearing site data wipes it, and a different device starts empty.
+  The PRD calls for Postgres/Supabase; this trades durability for a single
+  zero-infrastructure deployment.
+- **Payout settlement is blocked in the sandbox.** Proposals are created and
+  correctly signed (1/1 approvals, 1/1 signatures), then fail at on-chain
+  execution: the smart wallet is not deployed on Base Sepolia (`eth_getCode`
+  returns `0x`) and sandbox KYC sits in Sumsub review. The UI reports the real
+  proposal status rather than claiming success.
+- **Account verification is not proof of a real payee.** The sandbox returns a
+  plausible — and different — account name for any well-formed 10-digit number.

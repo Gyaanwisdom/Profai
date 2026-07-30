@@ -1,21 +1,14 @@
-import express from 'express';
-import cors from 'cors';
-import dotenv from 'dotenv';
-import router from './routes.js';
+// Must be the first import: ESM evaluates imports before this module's body, so
+// calling dotenv.config() further down would leave process.env unpopulated for
+// anything read while ./app.js and its dependencies are being loaded.
+import 'dotenv/config';
 
-dotenv.config();
+import { createApp } from './app.js';
 
-const app = express();
+// Local development entrypoint only. On Vercel the app is imported directly by
+// api/index.ts and never listens on a port.
 const port = Number(process.env.PORT ?? 4000);
 
-app.use(cors());
-app.use(express.json({
-  verify: (req, _res, buf) => {
-    (req as unknown as { rawBody?: Buffer }).rawBody = buf;
-  }
-}));
-app.use('/api', router);
-
-app.listen(port, () => {
-  console.log(`BMONI backend listening on http://localhost:${port}`);
+createApp().listen(port, () => {
+  console.log(`PilotAI backend listening on http://localhost:${port}`);
 });

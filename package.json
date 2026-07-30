@@ -14,6 +14,7 @@
     "build": "npm --workspace backend run build && npm --workspace frontend run build"
   },
   "devDependencies": {
-    "concurrently": "^8.2.0"
+    "concurrently": "^8.2.0",
+    "vercel": "^58.4.0"
   }
 }
